@@ -163,6 +163,8 @@ namespace bozo::render
                 h=hash::xxh64(&m.frameDepth,sizeof(m.frameDepth),h);
             if(m.frameAverage)
                 h=hash::xxh64(&m.frameAverage,sizeof(m.frameAverage),h);
+            if(m.frameSourceAlpha)
+                h=hash::xxh64(&m.frameSourceAlpha,sizeof(m.frameSourceAlpha),h);
             if (m.alphaWeightedFilter)
                 h = hash::xxh64(&m.alphaWeightedFilter, sizeof(m.alphaWeightedFilter), h);
             if(m.depthFromTexture)

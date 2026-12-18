@@ -3060,7 +3060,9 @@ void main()
                 const float uv[4]={1,0,-1,1};
                 g.Uniform4fv(gpu.locUvMap,1,uv);
                 g.Uniform1i(gpu.locTextured,1);
-                g.Uniform1i(gpu.locTarget,m.source && m.source!=Material::kPreviousFrame ? 2 : 1);
+                // 2: the source's own alpha (an auxiliary image's; the frame's with frameSourceAlpha), 1: alpha 1.0.
+                const bool sourceAlpha=(m.source && m.source!=Material::kPreviousFrame) || (m.source==0 && m.frameSourceAlpha);
+                g.Uniform1i(gpu.locTarget,sourceAlpha ? 2 : 1);
             }
             else if (m.sampleTarget && sampleTargetEnabled())
             {

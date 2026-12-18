@@ -130,6 +130,10 @@ namespace bozo::render
         // under each of its own (trilinear): a GS-size image from a frame drawn at a render scale, which point
         // samples would leave sparkling as the camera moves.
         bool frameAverage = false;
+        // With fromFrame and source 0: the frame's alpha as the target keeps it (GS units, 0x80 as 1.0) instead of 1.0,
+        // as an auxiliary image's is: a GS pass weighting the frame by its own alpha (Shrek SuperSlam's glow, ALPHA
+        // Cs x As after the game set the frame's alpha).
+        bool frameSourceAlpha = false;
         // This draw's auxiliary target (target != 0) tests and writes the main frame's depth buffer instead of its
         // own, as a GS draw into another frame address with the same ZBUF would: a game's depth planes compared
         // with the scene into an image. The target takes the main frame's dimensions; its colour is its own.
