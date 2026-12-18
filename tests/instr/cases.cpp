@@ -936,6 +936,33 @@ namespace itest
                     eqQ(k, "pmulth lo", c, t0, 0x0000001500000005ull, 0x4000000000000037ull);
                     eqQ(k, "pmulth rd is rs and rt", c, a0, 0x0000000900000001ull, 0x4000000000000019ull);
                 });
+            // Products p0..p7 of the lanes below: -5, 0x15, 0xC, 0x20, 0x37, 0x48, 0x40000000, 0x3FFF0001 (32-bit).
+            add("pmaddh: products 0, 1, 4, 5 added to LO's words, 2, 3, 6, 7 to HI's, wrapping",
+                {pmtlo(t2), pmthi(t3), pmaddh(a2, a0, a1), pmfhi(v1), pmflo(t0)},
+                [](Ctx &c, uint8_t *, Runtime &) {
+                    setQ(c, a0, 0x0004FFFD0002FFFFull, 0x7FFF800000060005ull);
+                    setQ(c, a1, 0x0008FFF90006FFFBull, 0x7FFF8000000C000Bull);
+                    setQ(c, t2, 0x1111111100000010ull, 0xFFFFFFFF7FFFFFFFull);
+                    setQ(c, t3, 0x0000000180000000ull, 0x2222222233333333ull);
+                },
+                [](Checker &k, Ctx &c, uint8_t *, Runtime &) {
+                    eqQ(k, "pmaddh rd", c, a2, 0x8000001500000015ull, 0x7333333380000036ull);
+                    eqQ(k, "pmaddh hi", c, v1, 0x0000002180000015ull, 0x6221222373333333ull);
+                    eqQ(k, "pmaddh lo", c, t0, 0x1111111D00000015ull, 0x0000004780000036ull);
+                });
+            add("phmadh: pairs of products summed into the even words, the odd words kept",
+                {pmtlo(t2), pmthi(t3), phmadh(a2, a0, a1), pmfhi(v1), pmflo(t0)},
+                [](Ctx &c, uint8_t *, Runtime &) {
+                    setQ(c, a0, 0x0004FFFD0002FFFFull, 0x7FFF800000060005ull);
+                    setQ(c, a1, 0x0008FFF90006FFFBull, 0x7FFF8000000C000Bull);
+                    setQ(c, t2, 0x1111111100000010ull, 0xFFFFFFFF7FFFFFFFull);
+                    setQ(c, t3, 0x0000000180000000ull, 0x2222222233333333ull);
+                },
+                [](Checker &k, Ctx &c, uint8_t *, Runtime &) {
+                    eqQ(k, "phmadh rd", c, a2, 0x0000003500000011ull, 0x7FFF00010000007Full);
+                    eqQ(k, "phmadh hi", c, v1, 0x0000000100000035ull, 0x222222227FFF0001ull);
+                    eqQ(k, "phmadh lo", c, t0, 0x1111111100000011ull, 0xFFFFFFFF0000007Full);
+                });
             add("pcpyld / pcpyud / pcpyh / prot3w", {pcpyld(v0, a0, a1), pcpyud(v1, a0, a1), pcpyh(t0, a0), prot3w(t1, a0)},
                 [](Ctx &c, uint8_t *, Runtime &) {
                     setQ(c, a0, 0x1111222233334444ull, 0x5555666677778888ull);

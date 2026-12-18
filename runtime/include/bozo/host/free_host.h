@@ -50,6 +50,10 @@ namespace bozo::host
         // waits for EA's driver to answer a command), the watchdog brings the libraries' engine up to the EE clock, a
         // few times a field. Off: only at frame ends (and, in real time with an output, at the sound watcher's stalls).
         bool advanceLibrariesWhileStalled = false;
+        // Within a frame too: the watchdog brings the libraries' engine up to the EE clock every 1/N field (0: off, only
+        // at frame ends). With CompiledLibraries::setAwaitEeAnswers, an IOP that stopped for the EE's answer goes on
+        // within the frame rather than at its end (Kung Fu Fighting: eight a field).
+        uint32_t advanceLibrariesPerField = 0;
         // Real time only: when the EE clock lags the host's time by more than two fields over the frames, a frame end
         // charges the lag but one field (at most four fields). The libraries' engine runs on the EE clock, so a game running below
         // its rate (a heavy scene at 54 frames a second) otherwise made sound for only that share of real time: the
@@ -126,6 +130,8 @@ namespace bozo::host
 
         // ee::Host
         void libraryCall(ee::Dispatcher &, R5900Context *ctx, uint32_t target) override;
+        // A SIF command handler being stacked gets its packet (libs::placeEeCommand).
+        void invoked(ee::Dispatcher &, const ee::Thread &, const ee::Frame &frame, bool) override;
         void vu0Microprogram(ee::Dispatcher &, R5900Context *ctx, uint32_t address) override;
         void ioRead(ee::Dispatcher &, R5900Context *ctx, uint32_t address, uint32_t size, uint64_t value[2]) override;
         void ioWrite(ee::Dispatcher &, R5900Context *ctx, uint32_t address, uint32_t size, const uint64_t value[2]) override;

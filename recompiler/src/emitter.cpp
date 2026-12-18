@@ -368,6 +368,11 @@ namespace bozo
         case Op::PMULTH:
             return std::format("{}bozo::mmi::pmulth(BZ_Q({}), BZ_Q({}), ctx->lo, ctx->lo1, ctx->hi, ctx->hi1);",
                                d == 0 ? std::string() : std::format("BZ_Q({}) = ", d), s, t);
+        case Op::PMADDH:
+        case Op::PHMADH:
+            return std::format("{}bozo::mmi::{}(BZ_Q({}), BZ_Q({}), ctx->lo, ctx->lo1, ctx->hi, ctx->hi1);",
+                               d == 0 ? std::string("(void)") : std::format("BZ_Q({}) = ", d),
+                               i.op == Op::PMADDH ? "pmaddh" : "phmadh", s, t);
         case Op::PCPYLD: return mmi("pcpyld", st());
         case Op::PCPYUD: return mmi("pcpyud", st());
         case Op::PAND: return mmi("pand", st());

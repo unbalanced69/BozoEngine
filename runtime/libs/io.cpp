@@ -29,6 +29,30 @@ namespace bozo::libs
         }
 
         constexpr uint64_t kNtscHblank = 18743; // a line of the default field rate, without a dispatcher
+        // Tn_MODE's bits: the clock (0-1), ZRET (6: the count clears as it reaches COMP), CUE (7: counting), CMPE (8:
+        // an interrupt as it reaches COMP), OVFE (9), EQUF and OVFF (10, 11: the events, cleared by writing 1).
+        constexpr uint32_t kTimerZret = 0x40u, kTimerCue = 0x80u, kTimerCmpe = 0x100u, kTimerEquf = 0x400u,
+                           kTimerOvff = 0x800u;
+        constexpr uint32_t kHardTimerKeys = 0x85000000u; // the kernel deadline of timer n's compare: | n
+        uint64_t timerPeriod(Libraries &l, uint32_t mode);
+
+        // Timer n's compare interrupt: due at the first tick after `cycle` whose count equals COMP, while the timer
+        // counts with CMPE set (EA's TIMER library: T1 at 100 Hz, its tick drives the game's task loop); else none.
+        void scheduleTimerCompare(Libraries &l, uint32_t n, uint64_t cycle)
+        {
+            if (!l.dispatcher())
+                return;
+            const IoState::Timer &t = l.io.timers[n];
+            if ((t.mode & (kTimerCue | kTimerCmpe)) != (kTimerCue | kTimerCmpe))
+            {
+                l.dispatcher()->kernel().cancelDeadline(kHardTimerKeys | n);
+                return;
+            }
+            const uint64_t period = timerPeriod(l, t.mode);
+            const uint64_t at = cycle > t.base ? (cycle - t.base) / period : 0; // ticks since the count was written
+            const uint64_t next = at + 1 + ((t.comp - (t.start + at + 1)) & 0xFFFFu);
+            l.scheduleDeadline(kHardTimerKeys | n, t.base + next * period, kDeadlineHardTimerCompare, {n, 0u, 0u});
+        }
 
         // Timer n's register block: T0 0x10000000, T1 0x10000800, T2 0x10001000, T3 0x10001800.
         int timerOf(uint32_t a, uint32_t &reg)
@@ -42,8 +66,16 @@ namespace bozo::libs
             return static_cast<int>((a - 0x10000000u) >> 11);
         }
 
-        // A timer's period in EE cycles: its clock (Tn_MODE bits 0-1) is BUSCLK (half the EE's), /16, /256, the
-        // horizontal blank.
+        // The cycle timer n's registers are read or written at: its compare interrupt's due cycle while that interrupt
+        // is unacknowledged (EQUF) and an interrupt handler is running, with Libraries::timerHandlersOnTime.
+        uint64_t timerCycle(Libraries &l, const IoState::Timer &t, uint64_t cycle)
+        {
+            if (!l.timerHandlersOnTime || !(t.mode & kTimerEquf) || t.irqDue == 0 || t.irqDue >= cycle || t.irqDue < t.base ||
+                !l.dispatcher() || l.dispatcher()->currentDepth() == 0)
+                return cycle;
+            return t.irqDue;
+        }
+
         uint64_t timerPeriod(Libraries &l, uint32_t mode)
         {
             switch (mode & 3u)
@@ -87,9 +119,28 @@ namespace bozo::libs
             c.chcr &= ~0x100u;
             io.stat |= 1u << ch;
             io.cpcondDone |= 1u << ch;
+            if (ch == 1 || ch == 2) // VIF1, GIF: the GS has taken all of it (CSR's FINISH)
+                io.gsFinish = true;
             l.dispatcher()->kernel().irq(true, ch);
         }
 
+    }
+
+    void hardTimerCompare(Libraries &l, const std::array<uint32_t, 3> &args, uint64_t due)
+    {
+        const uint32_t n = args[0] & 3u;
+        IoState::Timer &t = l.io.timers[n];
+        if ((t.mode & (kTimerCue | kTimerCmpe)) != (kTimerCue | kTimerCmpe))
+            return;
+        t.mode |= kTimerEquf;
+        t.irqDue = due;
+        if (t.mode & kTimerZret)
+        {
+            t.start = 0;
+            t.base = due;
+        }
+        scheduleTimerCompare(l, n, due);
+        l.dispatcher()->kernel().irq(false, 9u + n); // INTC_TIM0..3
     }
 
     bool ioKnown(uint32_t address, uint32_t size, bool store)
@@ -108,7 +159,7 @@ namespace bozo::libs
             return size == 4;
         if (store && a >= 0x12000000u && a <= 0x120000F0u && (a & 0xFu) == 0)
             return size == 8;
-        if (a == 0x12001000u) // FIELD reads; obsolete CSR acknowledgement stores have no effect
+        if (a == 0x12001000u) // FIELD, VSINT and FIFO reads; a store clearing VSINT
             return size == 8 || size == 4;
         if (a == 0x12001010u || a == 0x12001080u) // IMR, SIGLBLID: no device behind them, nothing raises INTC 0
             return store && (size == 8 || size == 4);
@@ -130,6 +181,7 @@ namespace bozo::libs
         if (const int n = timerOf(a, reg); n >= 0)
         {
             IoState::Timer &t = io.timers[static_cast<uint32_t>(n)];
+            cycle = timerCycle(l, t, cycle);
             if (reg == 0)
             {
                 // Tn_COUNT: the count written last plus the periods since; reading the same count again (a poll loop)
@@ -147,8 +199,16 @@ namespace bozo::libs
         else if (a == 0x12001000u)
         {
             // CSR: FIELD (bit 13) is the vblank count's parity (read inside TMB's vblankHandler override, boot #729700
-            // on: gp - 0x36d4 alternates 1, 0, ... from an odd count). Nothing else of it is observed.
-            v = static_cast<uint64_t>(l.dispatcher()->kernel().vblankCount() & 1u) << 13;
+            // on: gp - 0x36d4 alternates 1, 0, ... from an odd count). FIFO (bits 14-15) reads 01, empty: the runtime
+            // consumes what is sent to the GS as it is sent, so there is never a queue (Kung Fu Fighting's
+            // PS2_flushwindow waits for it). Nothing else of it is observed.
+            // VSINT (bit 3) is set by every vblank start and stays set until the game clears it.
+            const uint64_t vblanks = l.dispatcher() ? l.dispatcher()->kernel().vblankCount() : 0u;
+            v = (static_cast<uint64_t>(vblanks & 1u) << 13) | kGsCsrFifoEmpty;
+            if (vblanks > io.gsVsintCleared)
+                v |= kGsCsrVsint;
+            if (io.gsFinish)
+                v |= kGsCsrFinish;
         }
         else if (const int ch = channelOf(a, reg); ch >= 0)
         {
@@ -181,9 +241,20 @@ namespace bozo::libs
         // decoder took the transfer (asked for more data), before the store's own effect (libraries.md section 11).
         if (io.channels[kIpuTo].running && io.ipuDemand && !io.hostAccess)
             complete(l, kIpuTo);
+        if (a == 0x12001000u)
+        {
+            // CSR: writing 1 to VSINT clears it until the next vblank, 1 to FINISH until the next VIF1 or GIF transfer;
+            // the other event bits have nothing behind them.
+            if (value & kGsCsrVsint)
+                io.gsVsintCleared = l.dispatcher() ? l.dispatcher()->kernel().vblankCount() : 0u;
+            if (value & kGsCsrFinish)
+                io.gsFinish = false;
+            return;
+        }
         if (const int n = timerOf(a, reg); n >= 0)
         {
             IoState::Timer &t = io.timers[static_cast<uint32_t>(n)];
+            cycle = timerCycle(l, t, cycle);
             if (reg == 0)
             {
                 t.start = v & 0xFFFFu;
@@ -193,9 +264,18 @@ namespace bozo::libs
                 // again).
             }
             else if (reg == 1)
-                t.mode = v;
+            {
+                // A new clock goes on from the count so far. EQUF and OVFF are cleared by writing 1, kept by 0.
+                if ((v & 3u) != (t.mode & 3u) && cycle > t.base)
+                {
+                    t.start = static_cast<uint32_t>((t.start + (cycle - t.base) / timerPeriod(l, t.mode)) & 0xFFFFu);
+                    t.base = cycle;
+                }
+                t.mode = (v & ~(kTimerEquf | kTimerOvff)) | (t.mode & (kTimerEquf | kTimerOvff) & ~v);
+            }
             else
-                t.comp = v;
+                t.comp = v & 0xFFFFu;
+            scheduleTimerCompare(l, static_cast<uint32_t>(n), cycle);
         }
         else if (const int ch = channelOf(a, reg); ch >= 0)
         {

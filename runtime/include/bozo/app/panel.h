@@ -62,6 +62,14 @@ namespace bozo::app
         // The gamepads: while the settings window is open they steer it (D-pad / left stick move, Cross activates,
         // Circle cancels), not the game.
         bool holdsGamepads() const;
+        // A launcher's own pages, before the game (no game behind them): its frame drawn by `content` (ImGui windows of
+        // its own) between ImGui's NewFrame and Render, instead of the settings window and the overlay; F2 and F3 do
+        // nothing then. Inside `content`, drawControlsTab and drawVideoTab draw the settings window's Controls and Video
+        // tabs (input.ini, video.ini: what the game's window then opens with when it loads video::loadAtStartup), and
+        // an Add on the Controls tab takes the next input passed to handleEvent.
+        void drawPages(const std::function<void()> &content);
+        void drawControlsTab();
+        void drawVideoTab();
 
         struct Impl;
 

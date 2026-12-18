@@ -717,6 +717,17 @@ namespace bozo::ee
         f->gp = h.gp;
         f->sp = h.sp ? h.sp : ownedHandlerStacks_ ? nativeStack
                                                 : kHandlerStackTop - static_cast<uint32_t>(on.handlerSlot) * kHandlerStackBytes;
+        // A SIF command's handler gets a copy of its packet, as the SDK's command interrupt hands one over: on the
+        // handler's own stack, below its stack pointer and above a call area, the address in a0. The host writes the
+        // bytes there as the frame is stacked (Host::invoked: libs::placeEeCommand).
+        if (h.kind == kInvokeSifCommand)
+        {
+            if (f->sp < kSifCommandPacketBytes + kHandlerCallAreaBytes + 16)
+                throw std::runtime_error("a SIF command handler's stack has no room for its packet");
+            const uint32_t packet = (f->sp - kSifCommandPacketBytes) & ~15u;
+            f->a[0] = packet;
+            f->sp = packet - kHandlerCallAreaBytes;
+        }
         f->ra = h.ra;
         f->completion = h.completion;
         f->sequence = h.sequence;

@@ -102,6 +102,7 @@ namespace bozo::libs
     {
         kDeadlineTimerFire = 1,  // args: slot, tag
         kDeadlineDelayDue = 2,   // args: thread
+        kDeadlineHardTimerCompare = 3, // args: the EE timer (0-3) whose count reaches its compare value (io.cpp)
         kPortDeadlineKinds = 0x1000,
     };
 
@@ -276,6 +277,14 @@ namespace bozo::libs
         std::array<uint8_t, 4> gsVideo{};
         MpegState mpeg;
         MpegOptions mpegOptions;
+        // A timer's compare interrupt handler sees the timer as of the cycle the interrupt was due: while its EQUF is
+        // set, an interrupt handler's reads and writes of that timer's COUNT and MODE are made at that cycle. The EE
+        // clock moves on in one step over a frame's idle time (to the next vblank) and the handlers of the interrupts
+        // due in it run after the step, where a console takes each at once. EA's TIMER library (Kung Fu Fighting:
+        // T1 at 120 Hz, the game's time step) sets the next compare to period + COMP - COUNT: run a field late, the
+        // lateness exceeded the period, COMP wrapped, the next tick came 110 ms later, and the game got 18 ticks a
+        // second instead of 120 (everything moved slowly). Off (the default): at the clock as the handler runs.
+        bool timerHandlersOnTime = false;
         // The console's own video standard: what sceGsResetGraph's video mode 0 ("the console's") means. A port sets
         // PAL for a PAL disc (its SYSTEM.CNF says VMODE = PAL); Shinobido asks for mode 0 and runs at 50 Hz.
         bool palConsole = false;
@@ -351,6 +360,8 @@ namespace bozo::libs
     void timerResume(Libraries &l, Guest &g, const Resume &r);
     void timerDeadline(Libraries &l, const std::array<uint32_t, 3> &args, uint64_t due);
     void delayDeadline(Libraries &l, const std::array<uint32_t, 3> &args, uint64_t due);
+    // An EE timer's count reaches its compare value (Tn_MODE CMPE): EQUF set, the count cleared with ZRET, INTC 9 + n.
+    void hardTimerCompare(Libraries &l, const std::array<uint32_t, 3> &args, uint64_t due);
     // Sectors of the game's disc (the CD library's image, opened on first use): false when there is none.
     bool discRead(Libraries &l, uint32_t lbn, uint32_t count, uint8_t *out);
 

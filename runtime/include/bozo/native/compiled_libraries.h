@@ -71,6 +71,15 @@ namespace bozo::native::irx
         int32_t startImage(const std::string &name, std::span<const std::string> arguments = {});
         void reset();
         audio::Mixer *advanceTo(uint64_t eeCycle);
+        // A driver that asks the EE for the next part of its sound stream (a user command) and plays it a few
+        // milliseconds later needs the answer before it plays on, as on the console where both processors run at
+        // once. Brought up to the EE clock in batches (a frame, a part of one), the IOP played on without it: Kung Fu
+        // Fighting's SNDDRV refills a 1024-sample ring a 512-sample half at a time from one staging buffer the game
+        // fills on each request, and played 28 % of its halves from the stale buffer again (crackle). With a limit, an
+        // advance stops at each command the IOP sends the EE, and the IOP waits (advanceTo does nothing) until the EE
+        // sends it something (a transfer or a command) or its clock has gone `maxEeCycles` past: then it catches up.
+        // 0 (the default): off.
+        void setAwaitEeAnswers(uint64_t maxEeCycles);
         void writeBuffer(uint32_t address, const uint8_t *data, uint32_t bytes);
         uint32_t allocateBuffer(uint32_t bytes);
         bool freeBuffer(uint32_t address);

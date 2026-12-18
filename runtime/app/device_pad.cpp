@@ -41,6 +41,7 @@ namespace bozo::app
         bool mappingsLoaded = false;
         uint32_t windowActions = 0; // the window's actions held at the last update (the window's thread)
         bool listChanged = true;
+        bool enumerated = false; // the gamepads connected before the first update opened
 
         // The mouse: motion since the last update, smoothed speed, the wheel's last notch.
         float dx = 0.0f, dy = 0.0f, speedX = 0.0f, speedY = 0.0f;
@@ -205,6 +206,25 @@ namespace bozo::app
         Impl &m = *impl_;
         if (!m.mappingsLoaded)
             m.loadMappings();
+        // The gamepads already connected: SDL announces each once (SDL_EVENT_GAMEPAD_ADDED) when its gamepad subsystem
+        // starts, and a launcher that ran first in the same process (SDL kept initialised) took those events, so the
+        // game's window would never hear of them. Opened here as if announced (handle skips one already open).
+        if (!m.enumerated)
+        {
+            m.enumerated = true;
+            int count = 0;
+            if (SDL_JoystickID *ids = SDL_GetGamepads(&count))
+            {
+                for (int i = 0; i < count; ++i)
+                {
+                    SDL_Event added{};
+                    added.type = SDL_EVENT_GAMEPAD_ADDED;
+                    added.gdevice.which = ids[i];
+                    handle(added);
+                }
+                SDL_free(ids);
+            }
+        }
         if (m.listChanged)
             m.logList();
         const bool allowed = focused || m.background;

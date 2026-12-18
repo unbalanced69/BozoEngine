@@ -1,6 +1,7 @@
 // Native timer library and DelayThread on synthetic guest state; no game code.
 #include "bozo/ee/dispatcher.h"
 #include "bozo/libs/libraries.h"
+#include "bozo/libs/io.h"
 #include "bozo/recomp.h"
 
 #include <cstdio>
@@ -441,12 +442,49 @@ namespace
         a.k().processEvents(a.k().nextEvent());
         check(a.k().handlerQueued(), "fires on the host's deadline");
     }
+    // The EE's hardware timers (T1 here): with CUE and CMPE set, each count reaching COMP sets EQUF and raises the
+    // timer's INTC cause (10); ZRET restarts the count. EA's TIMER_init (Kung Fu Fighting): T1 at BUSCLK, mode 0x1C0.
+    void hardTimerCompare()
+    {
+        Rig r;
+        constexpr uint32_t kT1Count = 0x10000800u, kT1Mode = 0x10000810u, kT1Comp = 0x10000820u;
+        constexpr uint32_t kMode = 0x40u | 0x80u | 0x100u; // ZRET, CUE, CMPE; clock 0: BUSCLK, 2 EE cycles a count
+        check(r.k().addHandler(false, 10, 0x300000, 0, 0x55, 0x123456, 0) > 0, "an INTC handler for timer 1");
+        r.k().causeEnable(false, 10, true);
+        libs::ioStore(r.l, kT1Count, 4, 0, 1000);
+        libs::ioStore(r.l, kT1Comp, 4, 100, 1000);
+        check(r.k().nextEvent() == r.k().nextVblankStart(), "no compare before CUE and CMPE");
+        libs::ioStore(r.l, kT1Mode, 4, kMode, 1000);
+        check(r.k().nextEvent() == 1000 + 100 * 2, "due when the count reaches COMP");
+
+        ee::Frame &f = r.due(1200);
+        check(f.pc == 0x300000, "the timer's INTC handler runs");
+        uint32_t pending = 0;
+        check((libs::ioLoad(r.l, kT1Mode, 4, pending, 1200) & 0x400u) != 0, "EQUF set");
+        check(libs::ioLoad(r.l, kT1Count, 4, pending, 1210) == 5, "ZRET restarted the count");
+        check(r.k().nextEvent() == 1200 + 100 * 2, "the next compare, one period on");
+        libs::ioStore(r.l, kT1Mode, 4, kMode | 0x400u, 1210);
+        check((libs::ioLoad(r.l, kT1Mode, 4, pending, 1210) & 0x400u) == 0, "EQUF is cleared by writing 1");
+        libs::ioStore(r.l, kT1Mode, 4, 0x80u, 1210);
+        check(r.k().nextEvent() == r.k().nextVblankStart(), "CMPE cleared: no compare");
+
+        // Without ZRET the count runs on through COMP and wraps at 16 bits: the next compare is 0x10000 counts later.
+        Rig w;
+        w.k().addHandler(false, 10, 0x300000, 0, 0, 0x123456, 0);
+        w.k().causeEnable(false, 10, true);
+        libs::ioStore(w.l, kT1Comp, 4, 10, 0);
+        libs::ioStore(w.l, kT1Mode, 4, 0x80u | 0x100u, 0);
+        check(w.k().nextEvent() == 10 * 2, "the first compare");
+        w.due(10 * 2);
+        check(w.k().nextEvent() == (10 + 0x10000) * 2, "the next, after the count wraps");
+    }
 }
 
 int main()
 {
     try
     {
+        hardTimerCompare();
         conversions();
         systemTime();
         counters();

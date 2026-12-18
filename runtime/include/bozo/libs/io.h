@@ -31,6 +31,7 @@ namespace bozo::libs
             uint64_t base = 0;      // the EE cycle the count was last written
             uint32_t start = 0;     // the count written then
             uint32_t lastRead = ~0u; // the last value read (a poll that reads it again charges a period)
+            uint64_t irqDue = 0;     // the EE cycle its last compare interrupt was due (Libraries::timerHandlersOnTime)
         };
         std::array<Timer, 4> timers{Timer{}, Timer{}, Timer{}, Timer{0x83u}};
         // TMB's frame boundary (a port override) restarts the count inside it; while that override is answered from a
@@ -75,6 +76,15 @@ namespace bozo::libs
         }
         // FlushCache: the completions so far no longer count for CPCOND0.
         void flushCache() { cpcondDone = 0; }
+
+        // ---- GS CSR ----
+        // The vblank count when the game last cleared VSINT (a CSR store with bit 3 set): VSINT reads 1 once a vblank
+        // has started since (Kung Fu Fighting's Screen_WaitVSync clears it and polls it).
+        uint64_t gsVsintCleared = 0;
+        // FINISH (bit 1): set as a VIF1 or GIF transfer completes (at its start: the GS has then taken everything sent,
+        // a FINISH register write included), until a CSR store with bit 1 set clears it (Kung Fu Fighting's PS2_sync
+        // clears it, sends a FINISH write and polls it).
+        bool gsFinish = false;
     };
 
     // The access being made (bozo-run hands it to the I/O library's function, ioFunction()).
@@ -87,6 +97,12 @@ namespace bozo::libs
         uint32_t pc = 0;           // the store's instruction, when the generated code set it (a port's store patch)
     };
 
+    // GS CSR's FIFO field (bits 14-15) as every CSR load reads it: 01, empty (libraries.md, the I/O table).
+    constexpr uint64_t kGsCsrFifoEmpty = 1ull << 14;
+    // GS CSR's VSINT event bit (bit 3): set at each vblank start until a CSR store with it set clears it.
+    constexpr uint64_t kGsCsrVsint = 1ull << 3;
+    // GS CSR's FINISH event bit (bit 1): set as a VIF1 or GIF transfer completes, until a CSR store with it set clears it.
+    constexpr uint64_t kGsCsrFinish = 1ull << 1;
     // Whether the model answers an access (a register it knows, of a size it answers).
     bool ioKnown(uint32_t address, uint32_t size, bool store);
     // A load: its value (the low 64 bits; the upper ones 0) and the timer-poll cycles pending after it.

@@ -253,11 +253,18 @@ namespace bozo::libs
         resumeKinds_[kResumeTimerHandlerEnd] = timerResume;
         deadlineKinds_[kDeadlineTimerFire] = timerDeadline;
         deadlineKinds_[kDeadlineDelayDue] = delayDeadline;
+        deadlineKinds_[kDeadlineHardTimerCompare] = hardTimerCompare;
     }
 
     void Libraries::attach(ee::Dispatcher &d)
     {
         d_ = &d;
+        // User commands from compiled IOP modules reach the game's own handlers (sif.h); a port may set its own.
+        if (!sif.receiveCommand)
+            sif.receiveCommand = [this](uint32_t command, std::span<const uint8_t> packet, uint32_t destination,
+                                        std::span<const uint8_t> extra) {
+                return deliverEeCommand(*this, command, packet, destination, extra);
+            };
         d.kernel().nativeRebuild = [this](uint32_t kind, const std::array<uint32_t, 3> &args) {
             std::function<void(uint64_t)> fn;
             if (const auto f = deadlineKinds_.find(kind); f != deadlineKinds_.end())
