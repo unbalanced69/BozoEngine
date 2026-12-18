@@ -65,8 +65,8 @@ namespace bozo::host
         libs_.snd.freeTiming = true;
         libs_.snd.timing = libs::snd989::Timing::freeRun(0);
         // In real time the sound is played as it is made: the IOP's clock follows the host's (15.13e).
-        libs_.snd.realTimeClock = !libs_.audioProvider && opt_.realTime && opt_.sound;
-        if (opt_.realTime)
+        libs_.snd.realTimeClock = !libs_.audioProvider && opt_.realTime && !opt_.lockstep && opt_.sound;
+        if (opt_.realTime && !opt_.lockstep)
             libs_.timers.hostClock = [] {
                 return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                 std::chrono::steady_clock::now().time_since_epoch())
@@ -659,7 +659,7 @@ namespace bozo::host
     // thread does the work at its next out-call. Only in real time with sound and an output.
     void FreeHost::startSoundWatcher()
     {
-        if (!opt_.realTime || !opt_.sound || !onAudio || watcher_.joinable())
+        if (!opt_.realTime || opt_.lockstep || !opt_.sound || !onAudio || watcher_.joinable())
             return;
         watcherStop_.store(false);
         frameEndNs_.store(steadyNs());
@@ -687,7 +687,7 @@ namespace bozo::host
         const uint64_t frame = stats_.frames;
         if (ctx && d_->currentDepth() == 0 && opt_.framePeriodCycles && d_->now(ctx)-lastFrameCycle_ < opt_.framePeriodCycles)
             port::accountCycles(&d_->runtime(),ctx,opt_.framePeriodCycles-(d_->now(ctx)-lastFrameCycle_));
-        if (opt_.hostTimeClock && opt_.realTime && ctx && d_->currentDepth() == 0)
+        if (opt_.hostTimeClock && opt_.realTime && !opt_.lockstep && ctx && d_->currentDepth() == 0)
         {
             // The EE clock's lag behind the host's time, over frames: a frame's own share is not charged (a game that
             // draws every other frame takes 24 ms then 1 ms and keeps its pace over the pair; charging the 24 ms broke
@@ -697,7 +697,8 @@ namespace bozo::host
             const double field = static_cast<double>(d_->kernel().field());
             if (lastHostClockNs_ != 0 && nowNs > lastHostClockNs_)
             {
-                const double host = static_cast<double>(nowNs - lastHostClockNs_) * 1e-9 * static_cast<double>(port::kEeClockHz);
+                const double host = static_cast<double>(nowNs - lastHostClockNs_) * 1e-9 * static_cast<double>(port::kEeClockHz) *
+                                    hostTimeScale_.load(std::memory_order_relaxed);
                 hostClockLag_ = std::max(hostClockLag_ + host - static_cast<double>(d_->now(ctx) - lastFrameCycle_), -2.0 * field);
                 if (hostClockLag_ > 2.0 * field)
                 {

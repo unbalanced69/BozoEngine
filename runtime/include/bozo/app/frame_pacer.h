@@ -128,6 +128,19 @@ public:
         static std::atomic<uint32_t> period{0};
         return period;
     }
+    // The monitor's last refresh (steady_clock, nanoseconds; RefreshClock) and its period (nanoseconds; 0: the presents
+    // not on vsync), whatever the game's rate: for a game that keeps its own schedule (no cap) and lines it up with the
+    // refreshes, its pictures then each shown for the same number of them.
+    static std::atomic<int64_t> &refreshAtNs() noexcept
+    {
+        static std::atomic<int64_t> at{0};
+        return at;
+    }
+    static std::atomic<int64_t> &refreshPeriodNs() noexcept
+    {
+        static std::atomic<int64_t> period{0};
+        return period;
+    }
     // The frames a second the game's frames are held to (any thread; 0: not held, or fast forward), for the window:
     // at the monitor's rate on a monitor at this rate, it shows each frame once on its refresh.
     static std::atomic<uint32_t> &pacedRate() noexcept

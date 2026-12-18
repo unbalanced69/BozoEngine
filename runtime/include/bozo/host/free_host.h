@@ -42,6 +42,10 @@ namespace bozo::host
         // The game on the host's clock (a window): port::Host::realTime() true, deterministic() false (the port holds
         // its frames to their rate: FramePacer). Off: as fast as the host makes frames, nothing host-timed.
         bool realTime = false;
+        // With realTime: the game shown and heard at its rate, but nothing in it following the host's clock (no host-timed
+        // timers, no charge for lag: hostTimeClock is off, no sound made at a stall the host noticed), so two machines given
+        // the same input run the same game (a port's online play). A host slower than the game slows the game.
+        bool lockstep = false;
         // The sound: 989SND's engine and its mixer brought up to each frame's end on the EE clock (libraries.md 15.13c,
         // free mode), the frame's samples to onAudio and to the record's sound field. Off: the mixer runs only as the
         // driver's commands bring it up (nothing is output).
@@ -104,6 +108,9 @@ namespace bozo::host
         // Called at each game frame's end (after the frame's record), with the frame's number from 0 and the context
         // the frame ended in (its ra: who waited for the frame's end).
         std::function<void(uint64_t frame, const R5900Context *ctx)> onFrame;
+        // Any thread: the game's speed on the host's clock (1: its own), from a port that holds its frames to a monitor's
+        // refreshes a hair off it: hostTimeClock counts the host's time at that speed, or took the difference for a lag.
+        void setHostTimeScale(double scale) { hostTimeScale_.store(scale, std::memory_order_relaxed); }
         // Called at each game frame's end (before onFrame) with the stereo 16-bit 48 kHz samples the mixer made since the
         // last one (FreeOptions::sound), on the game's thread.
         std::function<void(uint64_t frame, const int16_t *samples, size_t count)> onAudio;
@@ -151,7 +158,7 @@ namespace bozo::host
         // port::Host
         void frameEnd(Runtime *rt, R5900Context *ctx) override;
         bool callLibrary(Runtime *rt, R5900Context *ctx, uint32_t address) override;
-        bool deterministic() const override { return !opt_.realTime; }
+        bool deterministic() const override { return !opt_.realTime || opt_.lockstep; }
         bool realTime() const override { return opt_.realTime; }
         bool nativeGraphics() const override { return instructionHandler_ != nullptr; }
         bool nativeInstruction(uint8_t *ram, R5900Context *ctx, Runtime *rt, uint32_t pc) override
@@ -171,6 +178,7 @@ namespace bozo::host
         void runOverride(R5900Context *ctx, uint32_t target, port::Function fn);
         // Ends the run when no frame ended for opt_.stallFields fields (a wait that never ends), saying where.
         void watchdog(R5900Context *ctx);
+        std::atomic<double> hostTimeScale_{1.0};
         uint64_t lastFrameCycle_ = 0;
         int64_t lastHostClockNs_ = 0; // hostTimeClock: the previous frame end, host time
         double hostClockLag_ = 0;     // hostTimeClock: the EE clock's lag behind it, EE cycles

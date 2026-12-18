@@ -143,6 +143,7 @@ if(BOZO_APP)
     app/input_bindings.cpp
     app/app.cpp
     app/audio_device.cpp
+    app/refresh_clock.cpp
     app/video_settings.cpp
     app/panel.cpp
     app/profiler_tab.cpp

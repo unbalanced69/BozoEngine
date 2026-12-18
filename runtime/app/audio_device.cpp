@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 
@@ -28,6 +29,7 @@ namespace bozo::app
         std::atomic<bool> started{false};
         double level = -1;  // the queue's smoothed level (frames)
         float ratio = 1.0f;
+        double drift = 0;    // the steady part of the ratio: the game's clock against the device's
         bool dropping = false;
         std::atomic<uint64_t> underruns{0}, missing{0};
         mutable std::mutex mutex; // the counters below (the game's thread and stats())
@@ -35,6 +37,7 @@ namespace bozo::app
         double queueMs = 0, minQueueMs = 1e9, maxQueueMs = 0, deviceMs = 0;
         std::chrono::steady_clock::time_point nextStats = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         uint64_t lastUnderruns = 0, lastDropped = 0;
+        uint64_t seenUnderruns = 0; // as of the last push
     };
 
     namespace
@@ -76,6 +79,9 @@ namespace bozo::app
             SDL_QuitSubSystem(SDL_INIT_AUDIO);
             return false;
         }
+        // PS2X_AUDIO_MUTE=1: played silently (the timing checked on the real device without a sound).
+        if (const char *mute = std::getenv("PS2X_AUDIO_MUTE"); mute && *mute == '1')
+            SDL_SetAudioStreamGain(m_state->stream, 0.0f);
         SDL_AudioSpec device{};
         int deviceFrames = 0;
         if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(m_state->stream), &device, &deviceFrames) && device.freq > 0)
@@ -119,6 +125,18 @@ namespace bozo::app
             return;
         }
         s.dropping = false;
+        // Run dry (a load's stall): the queue filled to its target again before the device goes on. Played on with what
+        // came, it had nothing to spare and ran dry again at every push: one gap became a second of crackling.
+        if (const uint64_t dry = s.underruns.load(std::memory_order_relaxed); dry != s.seenUnderruns)
+        {
+            s.seenUnderruns = dry;
+            if (s.started)
+            {
+                SDL_PauseAudioStreamDevice(s.stream);
+                s.started = false;
+                s.level = -1;
+            }
+        }
         SDL_PutAudioStreamData(s.stream, frames, static_cast<int>(count * kFrameBytes));
         // The level halfway between two pushes (a push comes once a frame: the queue saws between them).
         const double level = queued + count / 2.0;
@@ -135,9 +153,13 @@ namespace bozo::app
             s.queueMs = ms(queued, m_options.rate);
             s.minQueueMs = std::min(s.minQueueMs, ms(queued, m_options.rate));
             s.maxQueueMs = std::max(s.maxQueueMs, ms(queued + count, m_options.rate));
-            // Proportional: a queue 50% over its target plays 1% faster.
-            const double error = (s.level - target) / target;
-            const float ratio = static_cast<float>(1.0 + std::clamp(error * 0.02, -0.01, 0.01));
+            // Proportional: a queue 50% over its target plays 1% faster. The slow sum beside it takes a steady
+            // difference (a game held to a 119 Hz monitor's every other refresh runs 0.8% slow): with the first alone
+            // the queue sat 40% under its target to make it up.
+            const double error = std::clamp((s.level - target) / target, -0.5, 0.5);
+            const double time = static_cast<double>(count) / m_options.rate;
+            s.drift = std::clamp(s.drift + error * 0.002 * time, -0.01, 0.01);
+            const float ratio = static_cast<float>(1.0 + std::clamp(s.drift + error * 0.02, -0.015, 0.015));
             if (std::fabs(ratio - s.ratio) > 0.0001f)
             {
                 SDL_SetAudioStreamFrequencyRatio(s.stream, ratio);

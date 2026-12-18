@@ -7,7 +7,7 @@
 //
 // The EE clock and the PC's clock drift apart (an NTSC field is 1/59.94 s, the frames are held to 60.0 a second; the
 // sound card's crystal is its own), so the stream's frequency ratio follows the queue: a little faster when it fills
-// beyond the target, slower when it drains (at most 1%: no pitch change anyone hears). What arrives while the queue is
+// beyond the target, slower when it drains (at most 1.5%: no pitch change anyone hears). What arrives while the queue is
 // far beyond the target (the game ran ahead of real time) is dropped; when the queue runs dry the device plays
 // silence and the underrun is counted.
 #pragma once

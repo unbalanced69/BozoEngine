@@ -13,6 +13,7 @@
 #include "reshade_bridge.h"
 #include "bozo/app/png.h"
 #include "bozo/app/profiler.h"
+#include "bozo/app/refresh_clock.h"
 #include "bozo/app/video_settings.h"
 #include "bozo/render/gl.h"
 #include "bozo/render/renderer.h"
@@ -463,6 +464,9 @@ namespace bozo::app
         uint64_t lockstepFrames = 0; // lockstep: the frames ended at the last present
         int swapRate = 0; // the frame rate the swap interval was set for
         Clock::time_point nextPresent{};
+        RefreshClock refreshes;
+        if (options.vsync && !options.lockstep && !options.hidden)
+            refreshes.start(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
         // The cursor over the game hides after a second without moving (shown again by any motion or button, and while
         // the settings window is open). PS2X_KEEP_CURSOR=1 leaves it shown.
         static const bool keepCursor = [] { const char *v = std::getenv("PS2X_KEEP_CURSOR"); return v && *v == '1'; }();
@@ -658,7 +662,8 @@ namespace bozo::app
                 break;
 
             // The frame rate (Renderer::setFrameRate, the Video settings): the game's, each frame the game publishes
-            // shown once as it comes (waiting a 30th of a second at most: the window stays responsive); the monitor's,
+            // shown once as it comes (waiting a 20th of a second at most: the window stays responsive,
+            // and a movie's next picture, due in a 30th, is not held up behind the last one presented again); the monitor's,
             // presented at each vsync; n a second, presented on that schedule without vsync. Above the game's, the
             // renderer draws the frames between the game's (interpolation).
             // At the monitor's rate on a monitor at the game's own (within 1 %: 60 or 59.94 Hz for 60), each game frame
@@ -691,7 +696,7 @@ namespace bozo::app
             bool isFresh;
             if (rate == 0)
             {
-                isFresh = renderer.waitForFrame(seen, 1.0 / 30.0);
+                isFresh = renderer.waitForFrame(seen, 1.0 / 20.0);
                 if (options.lockstep)
                 {
                     if (!isFresh)
@@ -982,6 +987,7 @@ namespace bozo::app
                         if (monitorUs > 0.0 && (periodUs <= 0.0 || std::fabs(periodUs - monitorUs) > 0.02 * monitorUs))
                             periodUs = monitorUs;
                     }
+                    FramePacer::refreshPeriodNs().store(static_cast<int64_t>(monitorUs * 1000.0), std::memory_order_relaxed);
                     if (monitorUs > 0.0)
                     {
                         // Steady: presents within a quarter refresh of a whole number of refreshes. A timer's jitter (a
@@ -1029,6 +1035,7 @@ namespace bozo::app
                     steady = 0;
                     locked = false;
                     FramePacer::displayPeriodUs().store(0u, std::memory_order_relaxed);
+                    FramePacer::refreshPeriodNs().store(0, std::memory_order_relaxed);
                 }
             }
             // At most two presents in flight, whatever waited above: a fence after each swap, the one from the present
