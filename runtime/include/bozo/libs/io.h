@@ -51,6 +51,9 @@ namespace bozo::libs
         std::array<uint32_t, 2> sprAddress{}; // the scratchpad offset the game stored for sceDmaRecvN / sceDmaSendN
         std::array<bool, 3> nativeCompleted{}; // completed SDK jobs, including callbacks masked at submission
         uint64_t nativeSynchronizations = 0;
+        // Quadwords the game stored straight into the VIF0, VIF1 and GIF FIFOs (0x10004000, 0x10005000, 0x10006000),
+        // past the DMA controller (libvu0's sceVpu0Reset, libgraph's sceGsResetPath). Libraries::fifoWritten sees them.
+        std::array<uint64_t, 3> fifoWrites{};
         // libmpeg's decoder asked the game for more data (it queued the game's nodata callback) since channel 4 was
         // last started: the IPU has taken that transfer, which completes at the game's next store.
         bool ipuDemand = false;
@@ -95,6 +98,7 @@ namespace bozo::libs
         uint64_t value = 0;        // a store's value; a load's result
         uint32_t timerPending = 0; // the timer-poll cycles pending (in: before the access; out: after it)
         uint32_t pc = 0;           // the store's instruction, when the generated code set it (a port's store patch)
+        uint64_t valueHigh = 0;    // a 16-byte store's upper 64 bits (the VIF and GIF FIFOs)
     };
 
     // GS CSR's FIFO field (bits 14-15) as every CSR load reads it: 01, empty (libraries.md, the I/O table).
@@ -108,5 +112,5 @@ namespace bozo::libs
     // A load: its value (the low 64 bits; the upper ones 0) and the timer-poll cycles pending after it.
     uint64_t ioLoad(Libraries &l, uint32_t address, uint32_t size, uint32_t &timerPending, uint64_t cycle);
     // A store: the register's new state and what it starts (a transfer's completion: D_STAT, the DMAC interrupt).
-    void ioStore(Libraries &l, uint32_t address, uint32_t size, uint64_t value, uint64_t cycle);
+    void ioStore(Libraries &l, uint32_t address, uint32_t size, uint64_t value, uint64_t cycle, uint64_t valueHigh = 0);
 }

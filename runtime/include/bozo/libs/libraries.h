@@ -306,6 +306,10 @@ namespace bozo::libs
         // before the I/O library completes it. A port reads the transfer's source there (JC2: the GS image transfers
         // in its VIF1 and GIF chains, to know which RAM went to which texture page); it must not change them.
         std::function<void(uint32_t channel, const IoState::Channel &)> dmaStarted;
+        // Optional: told of each quadword the game stores straight into a FIFO (0: VIF0 at 0x10004000, 1: VIF1 at
+        // 0x10005000, 2: GIF at 0x10006000), in order, as the store happens. Unset, they are counted and dropped, as
+        // the I/O library drops what DMA sends to those paths (there is no VIF, VU or GS behind them).
+        std::function<void(uint32_t fifo, uint64_t low, uint64_t high)> fifoWritten;
         MovieSoundSink *movieSound = nullptr; // the movie's sound (null: dropped)
         audio::PortStream portStream;
         IoAccess ioAccess;

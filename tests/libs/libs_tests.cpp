@@ -1137,6 +1137,35 @@ int main()
             eq("a path's mode or error mask is stored", bozo::libs::ioKnown(address, 4, true), 1);
             eq("and not read", bozo::libs::ioKnown(address, 4, false), 0);
         }
+        for (const uint32_t address : {0x10003000u, 0x10003810u, 0x10003830u, 0x10003C10u, 0x10003C30u})
+        {
+            eq("a path's reset or MARK is stored", bozo::libs::ioKnown(address, 4, true), 1);
+            eq("and not read", bozo::libs::ioKnown(address, 4, false), 0);
+        }
+        for (const uint32_t address : {0x10004000u, 0x10005000u, 0x10006000u})
+        {
+            eq("a FIFO takes a quadword", bozo::libs::ioKnown(address, 16, true), 1);
+            eq("but not a word", bozo::libs::ioKnown(address, 4, true), 0);
+            eq("and is not read", bozo::libs::ioKnown(address, 16, false), 0);
+        }
+        {
+            // The FIFOs: counted, and handed in order to a port's hook with both halves (sceVpu0Reset, sceGsResetPath).
+            bozo::libs::Libraries libs;
+            std::vector<std::array<uint64_t, 3>> seen;
+            bozo::libs::ioStore(libs, 0x10004000, 16, 1, 0, 2);
+            libs.fifoWritten = [&](uint32_t fifo, uint64_t low, uint64_t high) { seen.push_back({fifo, low, high}); };
+            bozo::libs::ioStore(libs, 0x10005000, 16, 0x11, 0, 0x22);
+            bozo::libs::ioStore(libs, 0x10006000, 16, 0x33, 0, 0x44);
+            eq("VIF0's FIFO counted without a hook", libs.io.fifoWrites[0], 1);
+            eq("VIF1's FIFO counted", libs.io.fifoWrites[1], 1);
+            eq("GIF's FIFO counted", libs.io.fifoWrites[2], 1);
+            eq("the hook saw two quadwords", seen.size(), 2);
+            eq("VIF1 is FIFO 1", seen[0][0], 1);
+            eq("its low half", seen[0][1], 0x11);
+            eq("its high half", seen[0][2], 0x22);
+            eq("GIF is FIFO 2", seen[1][0], 2);
+            eq("its high half", seen[1][2], 0x44);
+        }
         eq("IPU_CTRL is read", bozo::libs::ioKnown(0x10002010u, 4, false), 1);
         eq("IPU_CTRL is stored", bozo::libs::ioKnown(0x10002010u, 4, true), 1);
         eq("IPU_CMD is read", bozo::libs::ioKnown(0x10002000u, 4, false), 1);

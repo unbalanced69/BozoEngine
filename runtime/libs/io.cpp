@@ -169,6 +169,11 @@ namespace bozo::libs
             return !store && size == 4;
         if (a == 0x10003010u || a == 0x10003820u || a == 0x10003C20u) // GIF_MODE, VIF0_ERR, VIF1_ERR: no path, no error
             return store && size == 4;
+        // GIF_CTRL, VIF0/VIF1 FBRST (resets: nothing is ever queued or stalled) and MARK (nothing reads it back).
+        if (a == 0x10003000u || a == 0x10003810u || a == 0x10003830u || a == 0x10003C10u || a == 0x10003C30u)
+            return store && size == 4;
+        if (a == 0x10004000u || a == 0x10005000u || a == 0x10006000u) // VIF0, VIF1, GIF FIFOs: quadword stores
+            return store && size == 16;
         return false;
     }
 
@@ -231,10 +236,18 @@ namespace bozo::libs
         return v;
     }
 
-    void ioStore(Libraries &l, uint32_t address, uint32_t size, uint64_t value, uint64_t cycle)
+    void ioStore(Libraries &l, uint32_t address, uint32_t size, uint64_t value, uint64_t cycle, uint64_t valueHigh)
     {
         IoState &io = l.io;
         const uint32_t a = address & 0x1FFFFFFFu;
+        if (a == 0x10004000u || a == 0x10005000u || a == 0x10006000u)
+        {
+            const uint32_t fifo = ((a >> 12) & 0xFu) - 4u; // 0x10004000: 0, 0x10005000: 1, 0x10006000: 2
+            ++io.fifoWrites[fifo];
+            if (l.fifoWritten)
+                l.fifoWritten(fifo, value, valueHigh);
+            return;
+        }
         uint32_t v = static_cast<uint32_t>(value);
         uint32_t reg = 0;
         // Channel 4 (to the IPU) completes as the reference completed it: at the game's first store after libmpeg's
@@ -361,7 +374,7 @@ namespace bozo::libs
                 if (const port::StorePatch patch = port::storePatch();
                     patch && a.size <= 4 && patch(a.pc, a.address, static_cast<uint32_t>(a.value)))
                     return;
-                ioStore(l, a.address, a.size, a.value, l.now(g));
+                ioStore(l, a.address, a.size, a.value, l.now(g), a.valueHigh);
             }
             else
                 a.value = ioLoad(l, a.address, a.size, a.timerPending, l.now(g));

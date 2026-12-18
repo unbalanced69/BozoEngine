@@ -375,7 +375,7 @@ namespace bozo::host
             fault(*d_, ctx, std::format("unhandled device write at 0x{:x} ({} bytes), pc 0x{:x}", address, size, ctx->pc));
             return;
         }
-        libs_.ioAccess = libs::IoAccess{address, size, true, value[0], d_->timerPending(), ctx->pc};
+        libs_.ioAccess = libs::IoAccess{address, size, true, value[0], d_->timerPending(), ctx->pc, size == 16 ? value[1] : 0};
         libs::Guest g(d_->runtime(), ctx);
         libs::Libraries::ioFunction().handler(libs_, g);
         d_->setTimerPending(libs_.ioAccess.timerPending);
