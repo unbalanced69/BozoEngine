@@ -390,6 +390,38 @@ void cardSlotAliases() {
     eq("sync reports completed command",command,1);
     eq("sync without a pending operation",m.call("sceMcSync",{0,0,0}),-1);
 }
+// A port's own card folder, and a port with no card in it.
+void cardPorts() {
+    const auto root=std::filesystem::temp_directory_path()/
+        ("bozo-mc-ports-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    {
+        Machine m;
+        m.libs.mc.portDirectory[0]=(root/"mine").string();
+        m.libs.mc.inserted[1]=false;
+        m.call("sceMcGetInfo",{0,0,0x100010,0x100014,0x100018});
+        eq("card in port 1",m.result(),-1);
+        m.string(0x110000,"save");m.call("sceMcOpen",{0,0,0x110000,0x203});const auto fd=m.result();
+        m.string(0x111000,"mine");m.call("sceMcWrite",{uint32_t(fd),0x111000,4});m.result();
+        m.call("sceMcClose",{uint32_t(fd)});m.result();
+        eq("saved in the port's own folder",std::filesystem::file_size(root/"mine"/"save"),4u);
+        uint32_t type=7;
+        std::memcpy(m.rt->memory.ram()+0x100010,&type,4);
+        m.call("sceMcGetInfo",{1,0,0x100010,0x100014,0x100018});
+        eq("empty port",m.result(),-10);
+        std::memcpy(&type,m.rt->memory.ram()+0x100010,4);
+        eq("empty port's card type",type,0u);
+        m.call("sceMcOpen",{1,0,0x110000,0x203});
+        eq("no file opened on an empty port",m.result()<0,1);
+    }
+    {
+        Machine m;
+        m.libs.mc.portDirectory[1]=(root/"mine").string(); // the card moved to the other port
+        m.string(0x110000,"save");m.call("sceMcOpen",{1,0,0x110000,1});
+        eq("the card's save in the other port",m.result()>0,1);
+    }
+    std::error_code ec;
+    std::filesystem::remove(root/"mine"/"save",ec);std::filesystem::remove(root/"mine",ec);std::filesystem::remove(root,ec);
+}
 void nativeCardDirectories() {
     Machine m;
     m.call("sceMcInit",{});
@@ -519,6 +551,11 @@ void nativeMultitap() {
     eq("libpad sees it",m.libs.pad.multitap,true);
     eq("port 1 connected",m.call("sceMtapGetConnection",{0}),1);
     eq("port 2 not connected",m.call("sceMtapGetConnection",{1}),0);
+    eq("the last report",m.call("mtapStatus",{0,0x2000,0x2004}),1);
+    uint32_t report[2];std::memcpy(report,m.rt->memory.ram()+0x2000,8);
+    eq("it says connected",report[0],1u);eq("and four slots",report[1],4u);
+    eq("port 2's",m.call("mtapStatus",{1,0x2000,0x2004}),1);std::memcpy(report,m.rt->memory.ram()+0x2000,8);
+    eq("is not",report[0],0u);eq("and has one",report[1],1u);
     eq("four slots behind the multitap",m.call("scePadGetSlotMax",{0}),4);
     eq("one slot on port 2",m.call("scePadGetSlotMax",{1}),1);
     eq("close",m.call("sceMtapPortClose",{0}),1);
@@ -1061,7 +1098,7 @@ int main()
     debugCalls();
     driveCalls();
     reentrantAllocator();
-    cardSlotAliases();
+    cardSlotAliases(); cardPorts();
     nativeMultitap();
     nativeIsoFiles();
     nativeDualLayerIso();

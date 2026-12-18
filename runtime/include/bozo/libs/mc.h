@@ -64,6 +64,18 @@ namespace bozo::libs
         uint32_t slotMask = 1; // accepted slot identifiers; the port selects any library-specific aliases
         McDate date; // the date new entries get (the deterministic one; the host's clock in the real runtime)
         std::string hostDirectory; // where cards live: <dir>/mc0, <dir>/mc1 (empty: in memory)
+        // A port of its own (a launcher's choice of card): the card's folder, in place of hostDirectory's; and whether a
+        // card is in the port at all (false: the port is empty, as with no card plugged in). Set before the game starts.
+        std::array<std::string, 2> portDirectory{};
+        std::array<bool, 2> inserted{true, true};
+        std::string directoryOf(size_t port) const // the folder of the port's card (empty: in memory)
+        {
+            if (!inserted[port])
+                return {};
+            if (!portDirectory[port].empty())
+                return portDirectory[port];
+            return hostDirectory.empty() ? std::string() : hostDirectory + "/mc" + std::to_string(port);
+        }
 
         // A card changed since the last sceMcGetInfo on its port (-1 at the first one after sceMcInit).
         std::array<bool, 2> known{};

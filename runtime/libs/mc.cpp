@@ -129,11 +129,10 @@ namespace bozo::libs
             if (!l.mc.formatted)
             {
                 for (int p = 0; p < 2; ++p)
-                    l.mc.cards[static_cast<size_t>(p)].format(
-                        l.mc.hostDirectory.empty() ? std::string() : l.mc.hostDirectory + "/mc" + std::to_string(p), l.mc.date);
+                    l.mc.cards[static_cast<size_t>(p)].format(l.mc.directoryOf(static_cast<size_t>(p)), l.mc.date);
                 l.mc.formatted = true;
             }
-            return true;
+            return l.mc.inserted[static_cast<size_t>(port)];
         }
 
         // libmc's function numbers (what sceMcSync's cmd would report).
@@ -160,8 +159,9 @@ namespace bozo::libs
                 // A multitap slot (slot 1-3: no multitap on the card ports): no card there, its type, free clusters and
                 // format 0, the result -4 (match4p #228107-#228109: TMB looks at slots 1-3 once its pads' multitap is
                 // open).
+                // A port with no card in it reads the same, its result -10 (no card detected).
                 const bool slot = !validSlot(l,g.arg(1));
-                if (slot)
+                if (slot || port == 0 || port == 1)
                     for (uint32_t k = 2; k <= 4; ++k)
                         if (g.arg(k))
                             g.write32(g.arg(k), 0);

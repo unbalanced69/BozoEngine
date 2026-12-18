@@ -172,10 +172,12 @@ namespace bozo::libs
         // Cards kept in a host folder stay the folder's, as a console's memory card is not part of a save state: a
         // state loaded takes them back from the folder (else the state's card, its host folder unknown, kept the
         // game's saves in memory only and lost them). Cards in memory (no folder) are the state's.
-        if (a.loading() && !mc.hostDirectory.empty())
+        const bool onHost = !mc.directoryOf(0).empty() || !mc.directoryOf(1).empty();
+        if (a.loading() && onHost)
         {
             for (size_t p = 0; p < mc.cards.size(); ++p)
-                mc.cards[p].format(mc.hostDirectory + "/mc" + std::to_string(p), mc.date);
+                if (const std::string folder = mc.directoryOf(p); !folder.empty())
+                    mc.cards[p].format(folder, mc.date);
             mc.formatted = true;
         }
         a.end();
@@ -183,9 +185,10 @@ namespace bozo::libs
         // state reads them again from their folders and keeps them bound there. Taken from the state, the cards had no
         // folder (it is not saved), so every save made after loading a state stayed in memory and was lost at exit.
         // Without a host folder (tests, scripted runs) the state's cards are kept as saved.
-        if (a.loading() && mc.formatted && !mc.hostDirectory.empty())
+        if (a.loading() && mc.formatted)
             for (size_t p = 0; p < mc.cards.size(); ++p)
-                mc.cards[p].format(mc.hostDirectory + "/mc" + std::to_string(p), mc.date);
+                if (const std::string folder = mc.directoryOf(p); !folder.empty())
+                    mc.cards[p].format(folder, mc.date);
 
         a.begin("cd");
         fields(a, cd.files, cd.nextFile, cd.initialized, cd.error, cd.readEnd, cd.readBytes, cd.callback, cd.callbackGp,

@@ -430,6 +430,17 @@ namespace bozo::libs
             g.ret(1);
         }
         void mtapGetConnection(Libraries &l, Guest &g) { g.ret(g.arg(0) == 0u && l.pad.multitap ? 1 : 0); }
+        // libmtap's poll of what MTAPMAN last reported, without an RPC (its SDK name is not known: a port's symbol map gives it
+        // this one): mtapStatus(port, int *connected, int *slots), either may be null; 1 once there is a report.
+        void mtapStatus(Libraries &l, Guest &g)
+        {
+            const int32_t connected = g.arg(0) == 0u && l.pad.multitap ? 1 : 0, slots = connected ? 4 : 1;
+            if (g.arg(1))
+                g.write(g.arg(1), &connected, 4);
+            if (g.arg(2))
+                g.write(g.arg(2), &slots, 4);
+            g.ret(1);
+        }
         void mtapChangeThreadPriority(Libraries &, Guest &g) { g.ret(1); }
         void mtapGetModVersion(Libraries &, Guest &g) { g.ret(0x0300); }
     }
@@ -440,6 +451,7 @@ namespace bozo::libs
         out.push_back({"sceMtapPortOpen", kPad, mtapPortOpen});
         out.push_back({"sceMtapPortClose", kPad, mtapPortClose});
         out.push_back({"sceMtapGetConnection", kPad, mtapGetConnection});
+        out.push_back({"mtapStatus", kPad, mtapStatus});
         out.push_back({"sceMtapChangeThreadPriority", kPad, mtapChangeThreadPriority});
         out.push_back({"sceMtapGetModVersion", kPad, mtapGetModVersion});
         out.push_back({"scePadInit", kPad, init});

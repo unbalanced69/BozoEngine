@@ -254,7 +254,9 @@ overrides in the reference: they stay with the log.)
 The reference presents two DualShock 2 controllers, on ports 1 and 2, slot 0. libmtap is native: `sceMtapInit` 1,
 `sceMtapPortOpen(port)` 1 and `PadState::multitap` set for port 1 (0) when `PadState::multitapAttached` (default on),
 else 0; `sceMtapPortClose(port)` 1 and the multitap closed for port 1; `sceMtapGetConnection(port)` 1 while port 1's is
-open, else 0; `sceMtapChangeThreadPriority` 1; `sceMtapGetModVersion` 0x0300 (MTAPMAN 3.0, the major version
+open, else 0; `mtapStatus(port, connected, slots)` 1, the same answer and the slots (4 or 1) written where asked (libmtap's
+poll of MTAPMAN's last report; its SDK name is not known, a port's symbol map gives it this one: Shrek SuperSlam reads
+no slot past the first without it); `sceMtapChangeThreadPriority` 1; `sceMtapGetModVersion` 0x0300 (MTAPMAN 3.0, the major version
 `sceMtapInit` checks). `scePadGetSlotMax(port)` is 4 for port 1 while its multitap is open, else 1 (0 past port 2);
 `scePadPortClose` and `scePadEnd` 1. TMB's `sceMtap*` overrides do the same and open one in port 1 at its first frame, in every
 reference run.
@@ -325,7 +327,9 @@ Native: `sceMcInit`, `sceMcGetInfo`, `sceMcGetDir`, `sceMcSync`; and, not checke
 Two PS2 memory cards (ports 1 and 2, slot 0), formatted (`McCard`, `bozo/libs/mc.h`), each backed by a host folder
 (`<dir>/mc0`, `<dir>/mc1`: a card's folders and files as host folders and files, loaded at the first card call and
 written as they change) or by memory alone (`bozo-run`'s default: a fresh, empty card every run, as the reference's
-test user folder; `--card-dir <dir>` for host files). Every operation finishes inside its call; `sceMcSync` hands its
+test user folder; `--card-dir <dir>` for host files). A port can have a folder of its own
+(`McState::portDirectory`) or no card at all (`McState::inserted` false: `sceMcGetInfo` writes type, free clusters and
+format 0 and its result is -10, no card detected, as libmc documents it; not checked on a console). Every operation finishes inside its call; `sceMcSync` hands its
 result over.
 
 | Function | Native answer (settled on the records) |
@@ -1441,7 +1445,10 @@ AVOL is kept and answered as set, without effect.
 
 **libsd's other answers.** sceSdVoiceTrans copies at once and returns the size (mode 2: 0); the channel's transfer
 handler (or callback) runs as an interrupt handler 2,000 IOP cycles after the IOP takes the queued call;
-sceSdVoiceTransStatus answers 1 (done). sceSdBlockTrans plays the driver's buffer as the input (256 left samples then
+sceSdVoiceTransStatus answers 1 (done). A batch (sceSdProcBatch) also takes the memory functions: 5 writes its entry to
+IOP memory at its value, 6 writes it to EE memory, 7 sends the EE the results so far (entry bytes of the returns, to the
+EE address in its value); numbers and operands as in ps2sdk's libsd-common.h and libsd. SuperSlam's sDriver reads its
+voices' NAX in a batch ending with a 7 and refills a stream's half on the position it gets. sceSdBlockTrans plays the driver's buffer as the input (256 left samples then
 256 right per 1 KB) and signals the channel's transfer end at each half; sceSdBlockTransStatus answers the buffer
 address + the byte played next, | 1 << 24 in the second half (989SND's 0x40, GetTransStatus: `iop-timing.md` section
 8). With `CompiledLibraries::useBlockTransStatusAhead` (Shinobido) it answers the input DMA's transfer address instead:
