@@ -58,9 +58,15 @@ namespace bozo::libs
 
         // New bytes of the video stream: its start codes counted (pictures and the sequence end, once whole in the
         // stream) and the cuts into coded pictures (each picture's data begins at its first sequence or GOP header, else
-        // at its picture header).
+        // at its picture header). The stream ends at its sequence end: bytes after it are not video and are dropped (the
+        // IPU's input past a file's end: Shrek's NVL sends whole 256 KB buffers, the last one's tail stale data).
         void scan(MpegState &s)
         {
+            if (s.sequenceEnd)
+            {
+                s.es.resize(s.scanned);
+                return;
+            }
             size_t i = s.scanned;
             while (i + 4 <= s.es.size())
             {
@@ -85,6 +91,9 @@ namespace bozo::libs
                     {
                         ++s.starts;
                         s.sequenceEnd = true;
+                        s.scanned = i + 4;
+                        s.es.resize(s.scanned);
+                        return;
                     }
                     i += 4;
                     continue;
@@ -431,6 +440,17 @@ namespace bozo::libs
                 g.retU(previous); // the SDK's: the callback the type had
         }
 
+        // Coded video appended to the stream: a thread waiting for a picture it makes decodable is woken.
+        void videoIn(Libraries &l, MpegState &s)
+        {
+            scan(s);
+            if (s.waiting && available(s, s.delivered))
+            {
+                l.dispatcher()->kernel().wake(s.waiting, 0, true, ee::kWaitMpeg);
+                s.waiting = 0;
+            }
+        }
+
         // sceMpegAddBs(mp, data, bytes): coded video for the decoder, as the game reads it (no program stream). The
         // SDK sends ((bytes + 19) >> 4) << 4 bytes to the IPU, so as many are taken. 1.
         void addBs(Libraries &l, Guest &g)
@@ -441,12 +461,7 @@ namespace bozo::libs
             s.es.resize(at + bytes);
             for (uint32_t k = 0; k < bytes; ++k)
                 s.es[at + k] = g.read8(data + k);
-            scan(s);
-            if (s.waiting && available(s, s.delivered))
-            {
-                l.dispatcher()->kernel().wake(s.waiting, 0, true, ee::kWaitMpeg);
-                s.waiting = 0;
-            }
+            videoIn(l, s);
             g.ret(1);
         }
 
@@ -803,6 +818,13 @@ namespace bozo::libs
             demuxOn(l, g, r.a[0]);
             break;
         }
+    }
+
+    void mpegIpuInput(Libraries &l, const uint8_t *data, size_t bytes)
+    {
+        MpegState &s = state(l);
+        s.es.insert(s.es.end(), data, data + bytes);
+        videoIn(l, s);
     }
 
     void addMpeg(std::vector<Function> &out)

@@ -364,6 +364,8 @@ namespace bozo::libs
     // The libraries' continuations and deadlines by kind (cd.cpp, mpeg.cpp, timer.cpp).
     void cdResume(Libraries &l, Guest &g, const Resume &r);
     void mpegResume(Libraries &l, Guest &g, const Resume &r);
+    // MpegOptions::ipuInput: the bytes of a transfer started on channel 4 go to the decoder (io.cpp calls it).
+    void mpegIpuInput(Libraries &l, const uint8_t *data, size_t bytes);
     void timerResume(Libraries &l, Guest &g, const Resume &r);
     void timerDeadline(Libraries &l, const std::array<uint32_t, 3> &args, uint64_t due);
     void delayDeadline(Libraries &l, const std::array<uint32_t, 3> &args, uint64_t due);

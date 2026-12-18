@@ -773,6 +773,21 @@ static void mpegSdkModel()
     eq("rounded up to 16 with the 19", m.libs.mpeg.es.size(), 0xFC0);
     eq("its picture counted", m.libs.mpeg.pictureStarts, 1);
     eq("not the end while input may come", m.call("sceMpegIsEnd", {0x100000}), 0);
+    // MpegOptions::ipuInput: a transfer the game starts on channel 4 itself is coded video too (Shrek's NVL player;
+    // io.cpp hands its bytes to mpegIpuInput, which needs the dispatcher's memory: here the bytes are given directly).
+    uint8_t ipu[0x100] = {};
+    std::memcpy(ipu, pic, 4);
+    bozo::libs::mpegIpuInput(m.libs, ipu, sizeof ipu);
+    eq("the IPU's input taken", m.libs.mpeg.es.size(), 0xFC0 + 0x100);
+    eq("its picture counted too", m.libs.mpeg.pictureStarts, 2);
+    // The stream ends at its sequence end: what follows (a buffer's stale tail) is not video.
+    const uint8_t tail[0x20] = {0, 0, 1, 0xB7, 0, 0, 1, 0x00, 0, 0, 1, 0x00};
+    bozo::libs::mpegIpuInput(m.libs, tail, sizeof tail);
+    eq("the stream ends after its sequence end", m.libs.mpeg.es.size(), 0xFC0 + 0x100 + 4);
+    eq("no picture after it", m.libs.mpeg.pictureStarts, 2);
+    eq("the end seen", m.libs.mpeg.sequenceEnd, 1);
+    bozo::libs::mpegIpuInput(m.libs, ipu, sizeof ipu);
+    eq("nothing taken after the end", m.libs.mpeg.es.size(), 0xFC0 + 0x100 + 4);
     m.call("sceMpegReset", {0x100000});
     eq("reset leaves TMB's static word alone", m.rt->memory.ram()[0x171904], 0);
     eq("delete (SDK)", m.call("sceMpegDelete", {0x100000}), 1);

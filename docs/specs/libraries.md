@@ -576,6 +576,16 @@ Settled on 84,868 distinct (Y, Cb, Cr) of five pictures of boot's third movie an
 Cr 119-219): R exact for 13073-13075, G for -6661 to -6657 with -3210, B for 16523-16525; the middle values are kept.
 Every picture of both logs then equals the reference's on every byte.
 
+**The IPU's input as the decoder's** (`MpegOptions::ipuInput`, off by default): a game that feeds the IPU itself, starting
+channel 4 (to the IPU) from its Nodata callback instead of calling `sceMpegAddBs` or `sceMpegDemuxPssRing`, has each
+such transfer's QWC quadwords from MADR (normal mode, from memory; anything else faults) appended to the video stream
+as the transfer starts, waking a thread waiting for a picture they make decodable. The transfer still completes as
+section 11 says, once the decoder asked for more data. Shrek SuperSlam's NVL player streams its .M2V files so, 256 KB
+a transfer from a ring of four file buffers (Nodata callback 0x361de0; its channel 4 handler 0x361248 starts the next).
+The video stream ends at its sequence end (`00 00 01 b7`): bytes after it are dropped, on any input path. NVL's last
+transfer of a movie is a whole buffer whose tail, past the file's end, is stale data the IPU never decodes (ACTIVISN.M2V:
+4,814,866 bytes, the last 166 KB of its 19th transfer); decoded, it was 28 damaged macroblock rows.
+
 ### 9.5 `sceMpegIsEnd(mp)`
 
 1 once the stream has ended, every picture was delivered and the last one's display time is over: the vblank count past

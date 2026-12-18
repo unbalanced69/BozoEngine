@@ -93,6 +93,11 @@ namespace bozo::libs
         // for whichever thread runs next, and the caller waits. A game whose callbacks take a lock its other threads
         // hold (Steambot Chronicles' IPU input ring, Sony's sample player) needs it.
         bool callbacksOnCaller = false;
+        // The IPU's input DMA as the decoder's: each transfer the game starts on channel 4 (to the IPU), its MADR and
+        // QWC from memory (normal mode), is coded video for the decoder, as sceMpegAddBs's is. A game that feeds the IPU
+        // itself from its Nodata callback needs it (Shrek SuperSlam's NVL player: 256 KB of an .M2V file a transfer,
+        // 0x361de0). The transfer still completes when the decoder next asks for data (libraries.md section 11).
+        bool ipuInput = false;
     };
 
     // One sceMpeg (TMB plays one movie at a time).

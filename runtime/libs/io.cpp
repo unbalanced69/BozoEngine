@@ -109,6 +109,17 @@ namespace bozo::libs
             }
         }
 
+        // MpegOptions::ipuInput: a normal transfer to the IPU, its QWC quadwords from MADR, is the decoder's video.
+        void ipuInput(Libraries &l, const IoState::Channel &c)
+        {
+            if (!l.dispatcher() || (c.chcr & 0xCu) != 0 || c.qwc == 0)
+                throw std::runtime_error("IPU input: only normal transfers from memory are taken");
+            const uint8_t *p = l.dispatcher()->runtime().memory.hostPointer(c.madr, c.qwc * 16u);
+            if (!p)
+                throw std::runtime_error("IPU input outside memory");
+            mpegIpuInput(l, p, c.qwc * 16u);
+        }
+
         // A transfer completes: CHCR's STR clears, its D_STAT bit is set, the DMAC interrupt is raised (the kernel
         // runs the channel's handlers if it is enabled, else keeps it pending).
         void complete(Libraries &l, uint32_t ch)
@@ -332,6 +343,8 @@ namespace bozo::libs
                     {
                         c.running = true;
                         io.ipuDemand = false;
+                        if (l.mpegOptions.ipuInput)
+                            ipuInput(l, c);
                     }
                     else
                     {
