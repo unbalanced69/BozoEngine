@@ -54,6 +54,9 @@ namespace bozo::libs
         // Quadwords the game stored straight into the VIF0, VIF1 and GIF FIFOs (0x10004000, 0x10005000, 0x10006000),
         // past the DMA controller (libvu0's sceVpu0Reset, libgraph's sceGsResetPath). Libraries::fifoWritten sees them.
         std::array<uint64_t, 3> fifoWrites{};
+        // VIF0_MARK, VIF1_MARK: as the game stored them, or as a port's VIF model set them executing a MARK VIFcode (NGL's
+        // VIF1 interrupt handler reads VIF1_MARK to know which interrupt it is: Shrek SuperSlam 0x332350).
+        std::array<uint32_t, 2> vifMark{};
         // libmpeg's decoder asked the game for more data (it queued the game's nodata callback) since channel 4 was
         // last started: the IPU has taken that transfer, which completes at the game's next store.
         bool ipuDemand = false;

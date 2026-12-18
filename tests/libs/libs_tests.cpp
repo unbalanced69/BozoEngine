@@ -1137,10 +1137,29 @@ int main()
             eq("a path's mode or error mask is stored", bozo::libs::ioKnown(address, 4, true), 1);
             eq("and not read", bozo::libs::ioKnown(address, 4, false), 0);
         }
-        for (const uint32_t address : {0x10003000u, 0x10003810u, 0x10003830u, 0x10003C10u, 0x10003C30u})
+        for (const uint32_t address : {0x10003000u, 0x10003810u, 0x10003C10u})
         {
-            eq("a path's reset or MARK is stored", bozo::libs::ioKnown(address, 4, true), 1);
+            eq("a path's reset is stored", bozo::libs::ioKnown(address, 4, true), 1);
             eq("and not read", bozo::libs::ioKnown(address, 4, false), 0);
+        }
+        {
+            // MARK reads back what was stored (or what a port's VIF set); FBRST stores reach the port's hook.
+            bozo::libs::Libraries libs;
+            uint32_t pending = 0;
+            std::vector<std::pair<uint32_t, uint32_t>> resets;
+            libs.vifFbrst = [&](uint32_t vif, uint32_t value) { resets.push_back({vif, value}); };
+            eq("VIF1_MARK is read", bozo::libs::ioKnown(0x10003C30u, 4, false), 1);
+            eq("VIF0_MARK is stored", bozo::libs::ioKnown(0x10003830u, 4, true), 1);
+            bozo::libs::ioStore(libs, 0x10003C30, 4, 0x12345, 0);
+            eq("VIF1_MARK keeps 16 bits", bozo::libs::ioLoad(libs, 0x10003C30, 4, pending, 0), 0x2345);
+            libs.io.vifMark[1] = 0x3007;
+            eq("as a port's VIF set it", bozo::libs::ioLoad(libs, 0x10003C30, 4, pending, 0), 0x3007);
+            eq("VIF0's is its own", bozo::libs::ioLoad(libs, 0x10003830, 4, pending, 0), 0);
+            bozo::libs::ioStore(libs, 0x10003C10, 4, 8, 0);
+            bozo::libs::ioStore(libs, 0x10003810, 4, 1, 0);
+            eq("two FBRST stores seen", resets.size(), 2);
+            eq("VIF1's STC", resets[0].first * 16 + resets[0].second, 0x18);
+            eq("VIF0's reset", resets[1].first * 16 + resets[1].second, 0x01);
         }
         for (const uint32_t address : {0x10004000u, 0x10005000u, 0x10006000u})
         {

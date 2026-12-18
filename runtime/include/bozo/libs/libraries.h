@@ -310,6 +310,9 @@ namespace bozo::libs
         // 0x10005000, 2: GIF at 0x10006000), in order, as the store happens. Unset, they are counted and dropped, as
         // the I/O library drops what DMA sends to those paths (there is no VIF, VU or GS behind them).
         std::function<void(uint32_t fifo, uint64_t low, uint64_t high)> fifoWritten;
+        // Optional: told of each store to VIF0_FBRST / VIF1_FBRST (vif 0 or 1, the value), after it. A port that models a
+        // VIF stalling on a VIFcode's interrupt bit resumes it on STC (bit 3), as NGL's VIF1 handler asks (0x3323d0).
+        std::function<void(uint32_t vif, uint32_t value)> vifFbrst;
         MovieSoundSink *movieSound = nullptr; // the movie's sound (null: dropped)
         audio::PortStream portStream;
         IoAccess ioAccess;

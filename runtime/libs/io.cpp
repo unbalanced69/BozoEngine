@@ -169,9 +169,11 @@ namespace bozo::libs
             return !store && size == 4;
         if (a == 0x10003010u || a == 0x10003820u || a == 0x10003C20u) // GIF_MODE, VIF0_ERR, VIF1_ERR: no path, no error
             return store && size == 4;
-        // GIF_CTRL, VIF0/VIF1 FBRST (resets: nothing is ever queued or stalled) and MARK (nothing reads it back).
-        if (a == 0x10003000u || a == 0x10003810u || a == 0x10003830u || a == 0x10003C10u || a == 0x10003C30u)
+        // GIF_CTRL, VIF0/VIF1 FBRST (resets: the library queues or stalls nothing; a port's VIF model hears FBRST).
+        if (a == 0x10003000u || a == 0x10003810u || a == 0x10003C10u)
             return store && size == 4;
+        if (a == 0x10003830u || a == 0x10003C30u) // VIF0_MARK, VIF1_MARK: kept, read back
+            return size == 4;
         if (a == 0x10004000u || a == 0x10005000u || a == 0x10006000u) // VIF0, VIF1, GIF FIFOs: quadword stores
             return store && size == 16;
         return false;
@@ -231,6 +233,8 @@ namespace bozo::libs
             v = io.sprAddress[0];
         else if (a == 0x1000D480u)
             v = io.sprAddress[1];
+        else if (a == 0x10003830u || a == 0x10003C30u)
+            v = io.vifMark[a == 0x10003C30u ? 1 : 0];
         else if (a == 0x1000F520u)
             v = 0; // D_ENABLER: no transfer is ever suspended (none runs)
         return v;
@@ -246,6 +250,17 @@ namespace bozo::libs
             ++io.fifoWrites[fifo];
             if (l.fifoWritten)
                 l.fifoWritten(fifo, value, valueHigh);
+            return;
+        }
+        if (a == 0x10003830u || a == 0x10003C30u)
+        {
+            io.vifMark[a == 0x10003C30u ? 1 : 0] = static_cast<uint32_t>(value) & 0xFFFFu;
+            return;
+        }
+        if (a == 0x10003810u || a == 0x10003C10u)
+        {
+            if (l.vifFbrst)
+                l.vifFbrst(a == 0x10003C10u ? 1u : 0u, static_cast<uint32_t>(value));
             return;
         }
         uint32_t v = static_cast<uint32_t>(value);
