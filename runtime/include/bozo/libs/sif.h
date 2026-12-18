@@ -82,5 +82,28 @@ namespace bozo::libs
         uint32_t dmaId = 0;  // the last SIF DMA transfer's id (sceSifSetDma: 1, 2, ...)
         uint32_t modules = 0; // modules loaded since the IOP's reboot (their ids are 1, 2, ...)
         IopHeap heap;
+
+        // ---- SIF commands, the EE side (libraries.md 14.6) ----
+        // The EE's sceSifSendCmd to the IOP: a port's producer, given the command id and the packet with its header
+        // filled (16..112 bytes); the command's nonzero id, or 0 when refused. A compiled module's handlers take them
+        // through CompiledLibraries::submitCommand. Unset, a user command stops the run (nothing would answer it).
+        std::function<uint32_t(uint32_t, std::span<const uint8_t>)> sendCommand;
+        // The game's handler table (sceSifSetCmdBuffer: 8 bytes an entry, function then data, in EE RAM: the game's
+        // memory is the table), and the gp each handler was added with.
+        uint32_t eeCommandTable = 0, eeCommandCapacity = 0;
+        std::map<uint32_t, uint32_t> eeCommandGp;
+        // Commands from the IOP not yet handed to their handler: the packet by the handler's tag (placed on its stack
+        // when it is stacked), and the last tag given.
+        std::map<uint64_t, std::vector<uint8_t>> eeCommandPackets;
+        uint64_t eeCommandSerial = 0;
     };
+
+    // A user command from the IOP (a compiled module's sceSifSendCmd: SifState::receiveCommand, which the libraries
+    // install with this): the extra data written to EE RAM at `extraDestination`, then the game's handler for the
+    // command (its table entry) queued as a SIF command handler, given a copy of the packet and its data word. The
+    // command's id; a command with no handler in the table is dropped, as the SDK drops it (its id still returned).
+    uint32_t deliverEeCommand(Libraries &l, uint32_t command, std::span<const uint8_t> packet, uint32_t extraDestination,
+                              std::span<const uint8_t> extra);
+    // The packet of the SIF command handler tagged `tag` written at `address` (its a0) as its frame is stacked.
+    void placeEeCommand(Libraries &l, uint64_t tag, uint32_t address);
 }

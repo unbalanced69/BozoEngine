@@ -31,6 +31,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <cctype>
+#include <cfloat>
 #include <ctime>
 #include <filesystem>
 #include <mutex>
@@ -98,10 +101,12 @@ namespace bozo::app
         bool settings = false; // F2
         bool focusSettings = false; // just opened: the settings window takes the focus (gamepad navigation)
         bool overlay = false;  // F3
+        bool pages = false;    // a launcher's pages (drawPages): no settings window, no F2 / F3
         std::string openTab;   // PS2X_SETTINGS_OPEN's tab, selected once
         std::string iniPath;   // imgui.ini (ImGui keeps the pointer)
         int controlsPlayer = 0;
         int bindingAction = -1; // the action an Add waits an input for (-1: none)
+        int selectedAction = input::Cross; // the Controls tab's button being set (one at a time)
         double gameFps = 0.0, presentFps = 0.0, frameMs = 0.0;
 
         void drawSettings();
@@ -170,7 +175,7 @@ namespace bozo::app
         Impl &m = *impl_;
         if (!m.ready)
             return;
-        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !m.pages)
         {
             if (event.key.scancode == SDL_SCANCODE_F2)
             {
@@ -185,7 +190,7 @@ namespace bozo::app
         }
         ImGui_ImplSDL3_ProcessEvent(&event);
         // Controls: the first input since Add was clicked (mouse input only over the game, not over the panel).
-        if (m.settings && m.bindingAction >= 0)
+        if ((m.settings || m.pages) && m.bindingAction >= 0)
         {
             input::Binding binding;
             if (input::bindingFromEvent(event, binding))
@@ -229,7 +234,7 @@ namespace bozo::app
     bool Panel::overlayShown() const { return impl_->ready && impl_->overlay; }
     bool Panel::holdsKeyboard() const
     {
-        return impl_->ready && impl_->settings && (impl_->bindingAction >= 0 || ImGui::GetIO().WantTextInput);
+        return impl_->ready && (impl_->settings || impl_->pages) && (impl_->bindingAction >= 0 || ImGui::GetIO().WantTextInput);
     }
     bool Panel::holdsMouse() const { return impl_->ready && impl_->settings; }
     void Panel::setCursorHidden(bool hidden)
@@ -260,6 +265,33 @@ namespace bozo::app
         drawCaptureBurst();
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    }
+
+    void Panel::drawPages(const std::function<void()> &content)
+    {
+        Impl &m = *impl_;
+        if (!m.ready)
+            return;
+        m.pages = true;
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+        if (content)
+            content();
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    }
+
+    void Panel::drawControlsTab()
+    {
+        if (impl_->ready)
+            impl_->drawControlsTab();
+    }
+
+    void Panel::drawVideoTab()
+    {
+        if (impl_->ready)
+            impl_->drawVideoTab();
     }
 
     // ---- Notices (notify): a save state's result, bottom left for a few seconds ----
@@ -779,11 +811,102 @@ namespace bozo::app
         ImGui::TextDisabled("F11 or Alt+Enter switches between the window and full screen.");
     }
 
+    namespace
+    {
+        // The gamepads connected now, in the order they took their places (Profile::gamepad's numbers, as
+        // input::padStyle counts them): SDL's name for each and the kind of controller it is.
+        struct ConnectedPad
+        {
+            std::string name, kind;
+        };
+        std::vector<ConnectedPad> connectedPads()
+        {
+            std::vector<ConnectedPad> pads;
+            int count = 0;
+            SDL_JoystickID *ids = SDL_GetGamepads(&count);
+            for (int i = 0; ids && i < count && i < 4; ++i)
+            {
+                ConnectedPad pad;
+                const char *name = SDL_GetGamepadNameForID(ids[i]);
+                pad.name = name && *name ? name : "Gamepad";
+                switch (SDL_GetGamepadTypeForID(ids[i]))
+                {
+                case SDL_GAMEPAD_TYPE_PS3:
+                case SDL_GAMEPAD_TYPE_PS4:
+                case SDL_GAMEPAD_TYPE_PS5: pad.kind = "PlayStation"; break;
+                case SDL_GAMEPAD_TYPE_XBOX360:
+                case SDL_GAMEPAD_TYPE_XBOXONE: pad.kind = "Xbox"; break;
+                case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+                case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+                case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+                case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: pad.kind = "Nintendo Switch"; break;
+                default: pad.kind = "Gamepad"; break;
+                }
+                pads.push_back(pad);
+            }
+            SDL_free(ids);
+            return pads;
+        }
+
+        // A player's choice in words: "Automatic: Nintendo Switch Pro Controller", "2: DualSense Wireless Controller",
+        // "3: not connected".
+        std::string padChoiceName(int player, int chosen, const std::vector<ConnectedPad> &pads)
+        {
+            const int place = chosen >= 0 ? chosen : player;
+            const std::string pad = place < static_cast<int>(pads.size()) ? pads[static_cast<size_t>(place)].name : "none connected";
+            if (chosen < 0)
+                return "Automatic: " + pad;
+            return std::to_string(chosen + 1) + ": " + (chosen < static_cast<int>(pads.size()) ? pad : "not connected");
+        }
+    }
+
     void Panel::Impl::drawControlsTab()
     {
         input::Config &config = input::config();
         std::mutex &mutex = input::configMutex();
         const float unit = ImGui::GetStyle().FontScaleDpi;
+        const std::vector<ConnectedPad> pads = connectedPads();
+        std::array<int, input::kPlayers> chosen{};
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (int player = 0; player < input::kPlayers; ++player)
+                chosen[static_cast<size_t>(player)] = config.players[player].gamepad;
+        }
+        // The controller list a player button opens: Automatic (the player's place among those plugged in), then each
+        // gamepad connected now, with the players already using it.
+        const auto choosePad = [&](int player)
+        {
+            int pick = chosen[static_cast<size_t>(player)];
+            if (ImGui::Selectable("Automatic", pick < 0))
+                pick = -1;
+            ImGui::SameLine();
+            ImGui::TextDisabled("(controller %d plugged in%s)", player + 1,
+                                player < static_cast<int>(pads.size()) ? (": " + pads[static_cast<size_t>(player)].name).c_str() : ", none now");
+            ImGui::Separator();
+            if (pads.empty())
+                ImGui::TextDisabled("No controller connected: plug one in and it appears here.");
+            for (int i = 0; i < static_cast<int>(pads.size()); ++i)
+            {
+                ImGui::PushID(i);
+                char label[160];
+                std::snprintf(label, sizeof(label), "%d: %s", i + 1, pads[static_cast<size_t>(i)].name.c_str());
+                if (ImGui::Selectable(label, pick == i))
+                    pick = i;
+                ImGui::SameLine();
+                std::string users;
+                for (int other = 0; other < input::kPlayers; ++other)
+                    if ((chosen[static_cast<size_t>(other)] < 0 ? other : chosen[static_cast<size_t>(other)]) == i)
+                        users += (users.empty() ? "player " : ", ") + std::to_string(other + 1);
+                ImGui::TextDisabled("%s%s%s", pads[static_cast<size_t>(i)].kind.c_str(), users.empty() ? "" : " - ", users.c_str());
+                ImGui::PopID();
+            }
+            if (pick != chosen[static_cast<size_t>(player)])
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                config.players[player].gamepad = pick;
+                chosen[static_cast<size_t>(player)] = pick;
+            }
+        };
 
         for (int player = 0; player < input::kPlayers; ++player)
         {
@@ -792,16 +915,28 @@ namespace bozo::app
             char name[16];
             std::snprintf(name, sizeof(name), "Player %d", player + 1);
             if (ImGui::RadioButton(name, &controlsPlayer, player))
+            {
                 bindingAction = -1;
+                ImGui::OpenPopup("controller-picker");
+            }
+        }
+        if (ImGui::BeginPopup("controller-picker"))
+        {
+            ImGui::Text("Player %d's controller", controlsPlayer + 1);
+            ImGui::Spacing();
+            choosePad(controlsPlayer);
+            ImGui::EndPopup();
         }
         input::Profile &profile = config.players[controlsPlayer];
         PadStyle style = PadStyle::Unknown;
+        ImGui::SetNextItemWidth(320.0f * unit);
+        if (ImGui::BeginCombo("Controller", padChoiceName(controlsPlayer, chosen[static_cast<size_t>(controlsPlayer)], pads).c_str()))
+        {
+            choosePad(controlsPlayer);
+            ImGui::EndCombo();
+        }
         {
             std::lock_guard<std::mutex> lock(mutex);
-            ImGui::SameLine(0.0f, 30.0f * unit);
-            ImGui::SetNextItemWidth(90.0f * unit);
-            ImGui::InputInt("Gamepad (-1: auto)", &profile.gamepad);
-            profile.gamepad = std::clamp(profile.gamepad, -1, 3);
             ImGui::SameLine(0.0f, 30.0f * unit);
             ImGui::SetNextItemWidth(120.0f * unit);
             ImGui::SliderInt("Rumble", &profile.rumble, 0, 100, profile.rumble ? "%d%%" : "off", ImGuiSliderFlags_AlwaysClamp);
@@ -810,51 +945,273 @@ namespace bozo::app
         ImGui::SameLine();
         if (ImGui::SmallButton("Test"))
             input::testRumble(controlsPlayer);
-        ImGui::TextWrapped("Add: then press a key or a gamepad button, push a stick or trigger, or click, roll the wheel or "
-                           "move the mouse over the game picture. Click a binding to remove it.");
-
-        if (ImGui::BeginTable("bindings", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY,
-                              ImVec2(0.0f, ImGui::GetContentRegionAvail().y - 150.0f * unit)))
+        // A PS2 controller drawn with a box per button (its bindings); the box clicked is the one button set below.
+        // Positions are in units of the drawing's width.
+        struct Spot
         {
-            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 150.0f * unit);
-            ImGui::TableSetupColumn("Bindings", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 70.0f * unit);
-            for (int action = 0; action < input::ActionCount; ++action)
+            int action;
+            float bx, by; // the box's centre
+            float px, py; // the point on the controller it labels
+        };
+        static const Spot kSpots[] = {
+            {input::L2, 0.075f, 0.070f, 0.290f, 0.094f},        {input::L1, 0.075f, 0.155f, 0.290f, 0.120f},
+            {input::Up, 0.075f, 0.240f, 0.290f, 0.215f},        {input::Left, 0.075f, 0.325f, 0.245f, 0.260f},
+            {input::Right, 0.075f, 0.410f, 0.335f, 0.260f},     {input::Down, 0.075f, 0.495f, 0.290f, 0.305f},
+            {input::R2, 0.925f, 0.070f, 0.710f, 0.094f},        {input::R1, 0.925f, 0.155f, 0.710f, 0.120f},
+            {input::Triangle, 0.925f, 0.240f, 0.710f, 0.205f},  {input::Circle, 0.925f, 0.325f, 0.765f, 0.260f},
+            {input::Square, 0.925f, 0.410f, 0.655f, 0.260f},    {input::Cross, 0.925f, 0.495f, 0.710f, 0.315f},
+            {input::Select, 0.410f, 0.035f, 0.455f, 0.262f},    {input::Start, 0.590f, 0.035f, 0.545f, 0.262f},
+            {input::LeftStickUp, 0.280f, 0.565f, 0.400f, 0.330f},  {input::LeftStickLeft, 0.135f, 0.655f, 0.355f, 0.375f},
+            {input::L3, 0.280f, 0.655f, 0.400f, 0.375f},           {input::LeftStickRight, 0.425f, 0.655f, 0.445f, 0.375f},
+            {input::LeftStickDown, 0.280f, 0.745f, 0.400f, 0.420f},
+            {input::RightStickUp, 0.720f, 0.565f, 0.600f, 0.330f}, {input::RightStickLeft, 0.575f, 0.655f, 0.555f, 0.375f},
+            {input::R3, 0.720f, 0.655f, 0.600f, 0.375f},           {input::RightStickRight, 0.865f, 0.655f, 0.645f, 0.375f},
+            {input::RightStickDown, 0.720f, 0.745f, 0.600f, 0.420f},
+        };
+        const float lineHeight = ImGui::GetTextLineHeight();
+        const float avail = ImGui::GetContentRegionAvail().x;
+        // The drawing as large as the page lets it be with the selected button's settings beside it (a page wide enough)
+        // or under it (~4 lines), and the window keys' line under it.
+        constexpr float kAspect = 0.79f;
+        const float lineY = ImGui::GetFrameHeightWithSpacing();
+        const float availY = ImGui::GetContentRegionAvail().y;
+        float width = std::min(avail * 0.68f, std::max(460.0f * unit, (availY - 1.5f * lineY) / kAspect));
+        const bool beside = avail - width >= 300.0f * unit;
+        if (!beside)
+            width = std::min(avail, std::max(460.0f * unit, (availY - 5.5f * lineY) / kAspect));
+        const float height = kAspect * width;
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float left = beside ? origin.x : origin.x + (avail - width) * 0.5f;
+        const auto at = [&](float x, float y) { return ImVec2(left + x * width, origin.y + y * width); };
+        ImDrawList *draw = ImGui::GetWindowDrawList();
+        const ImU32 shell = IM_COL32(52, 56, 66, 255), edge = IM_COL32(110, 118, 135, 255), part = IM_COL32(30, 32, 38, 255);
+        const ImU32 mark = IM_COL32(170, 178, 195, 255);
+        // The shell: the body, its grips and the shoulder buttons.
+        for (float side : {0.0f, 1.0f})
+        {
+            const float x0 = side ? 0.640f : 0.220f;
+            draw->AddRectFilled(at(x0, 0.080f), at(x0 + 0.140f, 0.106f), part, 4.0f * unit);
+            draw->AddRectFilled(at(x0, 0.108f), at(x0 + 0.140f, 0.134f), part, 4.0f * unit);
+            draw->AddRect(at(x0, 0.080f), at(x0 + 0.140f, 0.106f), edge, 4.0f * unit);
+            draw->AddRect(at(x0, 0.108f), at(x0 + 0.140f, 0.134f), edge, 4.0f * unit);
+            draw->AddCircleFilled(at(side ? 0.715f : 0.285f, 0.455f), 0.105f * width, shell, 48);
+            draw->AddCircle(at(side ? 0.715f : 0.285f, 0.455f), 0.105f * width, edge, 48, 1.5f * unit);
+        }
+        draw->AddRectFilled(at(0.195f, 0.135f), at(0.805f, 0.445f), shell, 0.08f * width);
+        draw->AddRect(at(0.195f, 0.135f), at(0.805f, 0.445f), edge, 0.08f * width, 0, 1.5f * unit);
+        for (float side : {0.0f, 1.0f})
+            draw->AddCircleFilled(at(side ? 0.715f : 0.285f, 0.455f), 0.105f * width - 1.5f * unit, shell, 48);
+        draw->AddRectFilled(at(0.200f, 0.300f), at(0.800f, 0.440f), shell);
+        // The d-pad, the face buttons, Select / Start and the sticks.
+        const float arm = 0.022f * width;
+        for (const ImVec2 c : {at(0.290f, 0.215f), at(0.290f, 0.305f), at(0.245f, 0.260f), at(0.335f, 0.260f)})
+            draw->AddRectFilled(ImVec2(c.x - arm, c.y - arm), ImVec2(c.x + arm, c.y + arm), part, 3.0f * unit);
+        const float face = 0.024f * width;
+        const ImVec2 tri = at(0.710f, 0.205f), cir = at(0.765f, 0.260f), sq = at(0.655f, 0.260f), cr = at(0.710f, 0.315f);
+        for (const ImVec2 c : {tri, cir, sq, cr})
+            draw->AddCircleFilled(c, face, part, 24);
+        const float g = face * 0.55f;
+        draw->AddTriangle(ImVec2(tri.x, tri.y - g), ImVec2(tri.x - g, tri.y + g * 0.7f), ImVec2(tri.x + g, tri.y + g * 0.7f),
+                          IM_COL32(80, 200, 170, 255), 2.0f * unit);
+        draw->AddCircle(cir, g, IM_COL32(235, 95, 105, 255), 20, 2.0f * unit);
+        draw->AddRect(ImVec2(sq.x - g * 0.8f, sq.y - g * 0.8f), ImVec2(sq.x + g * 0.8f, sq.y + g * 0.8f),
+                      IM_COL32(225, 140, 200, 255), 0.0f, 0, 2.0f * unit);
+        draw->AddLine(ImVec2(cr.x - g * 0.8f, cr.y - g * 0.8f), ImVec2(cr.x + g * 0.8f, cr.y + g * 0.8f), IM_COL32(120, 160, 240, 255), 2.0f * unit);
+        draw->AddLine(ImVec2(cr.x - g * 0.8f, cr.y + g * 0.8f), ImVec2(cr.x + g * 0.8f, cr.y - g * 0.8f), IM_COL32(120, 160, 240, 255), 2.0f * unit);
+        for (float x : {0.455f, 0.545f})
+            draw->AddRectFilled(at(x - 0.020f, 0.255f), at(x + 0.020f, 0.269f), part, 6.0f * unit);
+        for (float x : {0.400f, 0.600f})
+        {
+            draw->AddCircleFilled(at(x, 0.375f), 0.050f * width, part, 32);
+            draw->AddCircle(at(x, 0.375f), 0.034f * width, edge, 32, 1.5f * unit);
+        }
+
+        // The boxes, with a line to their button.
+        const float boxW = 0.135f * width, boxH = 2.0f * lineHeight + 8.0f * unit;
+        // In a box: the stick directions' names short, a binding without its "pad:" / "key:" kind and underscores.
+        const auto shortName = [](int action) -> std::string
+        {
+            if (action >= input::LeftStickLeft && action <= input::RightStickDown)
             {
-                ImGui::PushID(action);
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(input::actionLabel(action));
-                ImGui::TableNextColumn();
+                static const char *kDirs[] = {"Left", "Right", "Up", "Down"};
+                return std::string(action < input::RightStickLeft ? "LS " : "RS ") + kDirs[(action - input::LeftStickLeft) & 3];
+            }
+            return input::actionLabel(action);
+        };
+        const auto shortBinding = [](std::string text)
+        {
+            if (const size_t colon = text.find(':'); colon != std::string::npos && colon < 6)
+                text.erase(0, colon + 1);
+            std::replace(text.begin(), text.end(), '_', ' ');
+            static const std::pair<const char *, const char *> kNames[] = {
+                {"LEFT FACE ", "D-pad "}, {"MIDDLE LEFT", "Select"}, {"MIDDLE RIGHT", "Start"},
+                {"LEFT X-", "LS Left"}, {"LEFT X+", "LS Right"}, {"LEFT Y-", "LS Up"}, {"LEFT Y+", "LS Down"},
+                {"RIGHT X-", "RS Left"}, {"RIGHT X+", "RS Right"}, {"RIGHT Y-", "RS Up"}, {"RIGHT Y+", "RS Down"}};
+            for (const auto &[from, to] : kNames)
+                if (text.rfind(from, 0) == 0)
+                {
+                    text = to + text.substr(std::strlen(from));
+                    break;
+                }
+            if (text.rfind("D-pad ", 0) == 0 && text.size() > 7)
+                for (size_t i = 7; i < text.size(); ++i)
+                    text[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(text[i])));
+            return text;
+        };
+        // No gamepad to name the buttons after: the PS2's own names in the boxes.
+        const PadStyle boxStyle = style == PadStyle::Unknown ? PadStyle::PlayStation : style;
+        const ImU32 accent = ImGui::GetColorU32(ImGuiCol_ButtonActive), hover = ImGui::GetColorU32(ImGuiCol_ButtonHovered);
+        const ImU32 box = ImGui::GetColorU32(ImGuiCol_FrameBg), boxEdge = ImGui::GetColorU32(ImGuiCol_Border);
+        for (const Spot &spot : kSpots)
+        {
+            const ImVec2 c = at(spot.bx, spot.by);
+            const ImVec2 p = at(spot.px, spot.py);
+            // The line leaves the box's side facing the button (its bottom edge for the boxes above the shell).
+            ImVec2 from = c;
+            if (spot.by < 0.06f)
+                from.y += boxH * 0.5f;
+            else if (spot.by > 0.55f)
+                from.y -= boxH * 0.5f;
+            else
+                from.x += (p.x > c.x ? 1.0f : -1.0f) * boxW * 0.5f;
+            const bool selected = selectedAction == spot.action;
+            draw->AddLine(from, p, selected ? accent : IM_COL32(150, 158, 175, 110), (selected ? 2.0f : 1.0f) * unit);
+            draw->AddCircleFilled(p, 2.5f * unit, selected ? accent : mark);
+        }
+        for (const Spot &spot : kSpots)
+        {
+            const ImVec2 c = at(spot.bx, spot.by);
+            const ImVec2 b0(c.x - boxW * 0.5f, c.y - boxH * 0.5f), b1(c.x + boxW * 0.5f, c.y + boxH * 0.5f);
+            ImGui::SetCursorScreenPos(b0);
+            ImGui::PushID(spot.action);
+            if (ImGui::InvisibleButton("button", ImVec2(boxW, boxH)) && selectedAction != spot.action)
+            {
+                selectedAction = spot.action;
+                bindingAction = -1;
+            }
+            const bool hovered = ImGui::IsItemHovered();
+            ImGui::PopID();
+            const bool selected = selectedAction == spot.action;
+            std::string first;
+            size_t count = 0;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                const std::vector<input::Binding> &list = profile.actions[spot.action];
+                count = list.size();
+                if (!list.empty())
+                    first = shortBinding(input::bindingLabel(list.front(), boxStyle));
+                if (hovered && !list.empty())
+                {
+                    std::string all;
+                    for (const input::Binding &b : list)
+                        all += (all.empty() ? "" : "\n") + input::bindingLabel(b, style);
+                    ImGui::SetTooltip("%s", all.c_str());
+                }
+            }
+            if (bindingAction == spot.action)
+                first = "press...";
+            else if (count == 0)
+                first = "-";
+            else if (count > 1)
+                first += " +" + std::to_string(count - 1);
+            draw->AddRectFilled(b0, b1, selected ? accent : hovered ? hover : box, 5.0f * unit);
+            draw->AddRect(b0, b1, selected ? IM_COL32(255, 255, 255, 200) : boxEdge, 5.0f * unit, 0, (selected ? 2.0f : 1.0f) * unit);
+            draw->PushClipRect(ImVec2(b0.x + 3.0f * unit, b0.y), ImVec2(b1.x - 3.0f * unit, b1.y), true);
+            const std::string label = shortName(spot.action);
+            const char *name = label.c_str();
+            const float nameW = ImGui::CalcTextSize(name).x, firstW = ImGui::CalcTextSize(first.c_str()).x;
+            draw->AddText(ImVec2(std::max(b0.x + 4.0f * unit, c.x - nameW * 0.5f), b0.y + 4.0f * unit), IM_COL32(255, 255, 255, 255), name);
+            draw->AddText(ImVec2(std::max(b0.x + 4.0f * unit, c.x - firstW * 0.5f), b0.y + 4.0f * unit + lineHeight),
+                          count || bindingAction == spot.action ? IM_COL32(200, 215, 240, 255) : IM_COL32(140, 145, 155, 255),
+                          first.c_str());
+            draw->PopClipRect();
+        }
+        // The selected button alone: its bindings (click one to remove it), Add and Clear.
+        const auto drawSelected = [&](bool column)
+        {
+            ImGui::SeparatorText(input::actionLabel(selectedAction));
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                std::vector<input::Binding> &list = profile.actions[selectedAction];
+                if (list.empty())
+                    ImGui::TextDisabled("Not set.");
+                for (size_t i = 0; i < list.size(); ++i)
+                {
+                    ImGui::PushID(static_cast<int>(i));
+                    if (i && !column)
+                        ImGui::SameLine();
+                    if (ImGui::Button(input::bindingLabel(list[i], boxStyle).c_str(), ImVec2(column ? -FLT_MIN : 0.0f, 0.0f)))
+                    {
+                        list.erase(list.begin() + static_cast<long>(i));
+                        ImGui::PopID();
+                        break;
+                    }
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Click to remove");
+                    ImGui::PopID();
+                }
+            }
+            if (column)
+                ImGui::Spacing();
+            else
+                ImGui::SameLine(0.0f, 20.0f * unit);
+            if (bindingAction == selectedAction)
+            {
+                if (ImGui::Button("Cancel"))
+                    bindingAction = -1;
+                if (!column)
+                    ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.4f, 1.0f));
+                ImGui::TextWrapped("Press a key or gamepad button, push a stick or trigger, or use the mouse over the game.");
+                ImGui::PopStyleColor();
+            }
+            else
+            {
+                if (ImGui::Button("Add"))
+                    bindingAction = selectedAction; // the next input event (Panel::handleEvent)
+                ImGui::SameLine();
+                if (ImGui::Button("Clear"))
                 {
                     std::lock_guard<std::mutex> lock(mutex);
-                    std::vector<input::Binding> &list = profile.actions[action];
-                    for (size_t i = 0; i < list.size(); ++i)
-                    {
-                        ImGui::PushID(static_cast<int>(i));
-                        if (i)
-                            ImGui::SameLine();
-                        if (ImGui::SmallButton(input::bindingLabel(list[i], style).c_str()))
-                        {
-                            list.erase(list.begin() + static_cast<long>(i));
-                            ImGui::PopID();
-                            break;
-                        }
-                        ImGui::PopID();
-                    }
+                    profile.actions[selectedAction].clear();
                 }
-                ImGui::TableNextColumn();
-                if (bindingAction == action)
-                {
-                    if (ImGui::SmallButton("Cancel"))
-                        bindingAction = -1;
-                }
-                else if (ImGui::SmallButton("Add"))
-                    bindingAction = action; // the next input event (Panel::handleEvent)
-                ImGui::PopID();
             }
-            ImGui::EndTable();
+            if (column)
+            {
+                ImGui::Spacing();
+                ImGui::TextDisabled("Click a box on the controller to set that button. Hover a box to see all its bindings.");
+            }
+        };
+        if (beside)
+        {
+            ImGui::SetCursorScreenPos(ImVec2(origin.x + width + 24.0f * unit, origin.y));
+            ImGui::BeginChild("selected", ImVec2(0.0f, height), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::PushTextWrapPos(0.0f);
+            drawSelected(true);
+            ImGui::PopTextWrapPos();
+            ImGui::EndChild();
         }
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height));
+        ImGui::Dummy(ImVec2(avail, 0.0f));
+
+        // The window's own keys (not on the controller): the same one-at-a-time choice.
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Window keys:");
+        for (int action = input::kFirstWindowAction; action < input::ActionCount; ++action)
+        {
+            ImGui::SameLine();
+            ImGui::PushID(action);
+            if (ImGui::Selectable(input::actionLabel(action), selectedAction == action, 0, ImVec2(ImGui::CalcTextSize(input::actionLabel(action)).x, 0.0f)) &&
+                selectedAction != action)
+            {
+                selectedAction = action;
+                bindingAction = -1;
+            }
+            ImGui::PopID();
+        }
+
+        if (!beside)
+            drawSelected(false);
 
         ImGui::SeparatorText("Mouse");
         {

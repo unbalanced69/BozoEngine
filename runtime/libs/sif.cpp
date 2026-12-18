@@ -7,6 +7,8 @@
 #include "bozo/ee/dispatcher.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -320,6 +322,109 @@ namespace bozo::libs
         }
         void dmaStat(Libraries &, Guest &g) { g.ret(-1); }
 
+        // ---- SIF commands, the EE side (spec 14.6) ----
+        // BOZO_SIF_TRACE=1: the EE side's SIF commands (sent, handlers, delivered) to stderr.
+        bool sifTrace()
+        {
+            static const bool on = [] {
+                const char *e = std::getenv("BOZO_SIF_TRACE");
+                return e && *e && *e != '0';
+            }();
+            return on;
+        }
+
+        // sceSifSetCmdBuffer(table, entries): the game's user command handler table; the table it replaces (0: none).
+        void setCmdBuffer(Libraries &l, Guest &g)
+        {
+            SifState &s = l.sif;
+            const uint32_t old = s.eeCommandTable, table = g.arg(0), entries = g.arg(1);
+            if (table && (entries > 0x10000u || !g.runtime().memory.hostPointer(table, entries * 8u)))
+                throw std::runtime_error("native sceSifSetCmdBuffer: the table is not EE RAM");
+            s.eeCommandTable = table;
+            s.eeCommandCapacity = table ? entries : 0;
+            s.eeCommandGp.clear();
+            g.retU(old);
+        }
+        // sceSifAddCmdHandler(command, function, data) / sceSifRemoveCmdHandler(command): the table's entry written (the
+        // function and data, or zeros), the caller's gp kept for the handler.
+        void writeCmdHandler(Libraries &l, Guest &g, uint32_t command, uint32_t function, uint32_t data)
+        {
+            SifState &s = l.sif;
+            const uint32_t index = command & 0x7FFFFFFFu;
+            if (command & 0x80000000u)
+                throw std::runtime_error("native sceSifAddCmdHandler: system command handlers are not answered natively");
+            if (!s.eeCommandTable || index >= s.eeCommandCapacity)
+                throw std::runtime_error("native sceSifAddCmdHandler: command " + std::to_string(index) +
+                                         " is outside the handler table (sceSifSetCmdBuffer)");
+            g.write32(s.eeCommandTable + index * 8u, function);
+            g.write32(s.eeCommandTable + index * 8u + 4u, data);
+            if (function)
+                s.eeCommandGp[index] = g.context()->r[28].uw[0];
+            else
+                s.eeCommandGp.erase(index);
+            if (sifTrace())
+                std::fprintf(stderr, "[sif] EE command %u handler 0x%x data 0x%x\n", index, function, data);
+        }
+        void addCmdHandler(Libraries &l, Guest &g)
+        {
+            writeCmdHandler(l, g, g.arg(0), g.arg(1), g.arg(2));
+            g.ret(0);
+        }
+        void removeCmdHandler(Libraries &l, Guest &g)
+        {
+            writeCmdHandler(l, g, g.arg(0), 0, 0);
+            g.ret(0);
+        }
+        // sceSifSendCmd / isceSifSendCmd(command, packet, packet bytes, extra source, extra destination, extra bytes):
+        // the extra data to IOP memory (SifState::transfer), the packet's header written (word 0: packet bytes | extra
+        // bytes << 8; word 1: the extra's destination; word 2: the command) in the caller's packet too, as the SDK
+        // writes it, and the packet handed to SifState::sendCommand. The set-sreg system command (0x80000001) writes the
+        // IOP's software register (index at +0x10, value at +0x14). The command's id; 0 for a packet outside 16..112
+        // bytes.
+        void sendCmd(Libraries &l, Guest &g)
+        {
+            SifState &s = l.sif;
+            const uint32_t command = g.arg(0), at = g.arg(1), bytes = g.arg(2);
+            const uint32_t extraSource = g.arg(3), extraDest = g.arg(4);
+            const int32_t extraSigned = g.sarg(5);
+            const uint32_t extraBytes = extraSigned > 0 ? static_cast<uint32_t>(extraSigned) : 0;
+            if (sifTrace())
+                std::fprintf(stderr, "[sif] EE send command 0x%x packet 0x%x (%u bytes) extra 0x%x -> IOP 0x%x (%d bytes)\n",
+                             command, at, bytes, extraSource, extraDest, extraSigned);
+            if (bytes < 16 || bytes > 112 || extraBytes > 0xFFFFFFu)
+            {
+                g.ret(0);
+                return;
+            }
+            if (extraBytes)
+            {
+                if (!s.transfer)
+                    throw std::runtime_error("native sceSifSendCmd: extra data with no IOP memory provider (SifState::transfer)");
+                s.transfer(extraDest, g.in(extraSource, extraBytes), extraBytes);
+            }
+            g.write32(at, bytes | (extraBytes << 8));
+            g.write32(at + 4, extraBytes ? extraDest : 0);
+            g.write32(at + 8, command);
+            std::vector<uint8_t> packet(bytes);
+            std::memcpy(packet.data(), g.in(at, bytes), bytes);
+            if (command == 0x80000001u)
+            {
+                uint32_t index = 0, value = 0;
+                std::memcpy(&index, packet.data() + 0x10, 4);
+                if (bytes >= 0x18)
+                    std::memcpy(&value, packet.data() + 0x14, 4);
+                s.iopSreg[index & 31u] = value;
+                g.retU(++s.dmaId);
+                return;
+            }
+            if (command & 0x80000000u)
+                throw std::runtime_error("native sceSifSendCmd: system command " + std::to_string(command & 0x7FFFFFFFu) +
+                                         " is not answered natively");
+            if (!s.sendCommand)
+                throw std::runtime_error("native sceSifSendCmd: no IOP command producer (SifState::sendCommand)");
+            g.retU(s.sendCommand(command, packet));
+        }
+
         // sceSifGetOtherData(receive data, IOP source, EE destination, bytes, mode): IOP memory to the EE. The SDK sends
         // a SIF command and the IOP's sifcmd sends the bytes back by SIF DMA (mode 0 waits for them); natively they are
         // read from the IOP host's memory at once (SifState::receive) and the call returns 0. The receive data record
@@ -345,6 +450,71 @@ namespace bozo::libs
             }
             g.ret(0);
         }
+    }
+
+    uint32_t deliverEeCommand(Libraries &l, uint32_t command, std::span<const uint8_t> packet, uint32_t extraDestination,
+                              std::span<const uint8_t> extra)
+    {
+        SifState &s = l.sif;
+        if (packet.size() < 16 || packet.size() > ee::kSifCommandPacketBytes)
+            throw std::runtime_error("native SIF command to the EE: a packet must be 16..128 bytes");
+        Runtime &rt = l.dispatcher()->runtime();
+        if (!extra.empty())
+        {
+            uint8_t *to = rt.memory.hostPointer(extraDestination, static_cast<uint32_t>(extra.size()));
+            if (!to)
+                throw std::runtime_error("native SIF command to the EE: its extra data's destination is not EE RAM");
+            std::memcpy(to, extra.data(), extra.size());
+        }
+        const uint32_t index = command & 0x7FFFFFFFu;
+        if (command & 0x80000000u)
+            throw std::runtime_error("native SIF command to the EE: system commands are not answered natively");
+        if (!s.eeCommandTable || index >= s.eeCommandCapacity)
+            throw std::runtime_error("native SIF command to the EE: no handler table holds command " +
+                                     std::to_string(index) + " (sceSifSetCmdBuffer)");
+        const uint8_t *entry = rt.memory.hostPointer(s.eeCommandTable + index * 8u, 8);
+        if (!entry)
+            throw std::runtime_error("native SIF command to the EE: the handler table is not EE RAM");
+        uint32_t function = 0, data = 0;
+        std::memcpy(&function, entry, 4);
+        std::memcpy(&data, entry + 4, 4);
+        const uint64_t tag = ++s.eeCommandSerial;
+        if (sifTrace())
+        {
+            uint32_t word4 = 0;
+            if (packet.size() >= 20)
+                std::memcpy(&word4, packet.data() + 16, 4);
+            std::fprintf(stderr, "[sif] IOP command 0x%x to the EE (%zu bytes, extra %zu to 0x%x, word 0x10 = 0x%x): handler 0x%x\n",
+                         command, packet.size(), extra.size(), extraDestination, word4, function);
+        }
+        if (function)
+        {
+            const auto gp = s.eeCommandGp.find(index);
+            s.eeCommandPackets[tag].assign(packet.begin(), packet.end());
+            ee::QueuedHandler h;
+            h.kind = ee::kInvokeSifCommand;
+            h.pc = function;
+            h.a[1] = data;
+            h.gp = gp != s.eeCommandGp.end() ? gp->second : 0;
+            h.tag = tag;
+            l.queueHandler(h, Resume{});
+        }
+        return static_cast<uint32_t>(tag);
+    }
+
+    void placeEeCommand(Libraries &l, uint64_t tag, uint32_t address)
+    {
+        auto it = l.sif.eeCommandPackets.find(tag);
+        if (it == l.sif.eeCommandPackets.end())
+            throw std::runtime_error("native SIF command handler stacked with no packet");
+        uint8_t *to = l.dispatcher()->runtime().memory.hostPointer(address, static_cast<uint32_t>(it->second.size()));
+        if (!to)
+            throw std::runtime_error("native SIF command handler's packet space is not EE RAM");
+        std::memcpy(to, it->second.data(), it->second.size());
+        l.sif.eeCommandPackets.erase(it);
+        if (sifTrace())
+            std::fprintf(stderr, "[sif] IOP command handler started (tag %llu, packet 0x%x)\n",
+                         static_cast<unsigned long long>(tag), address);
     }
 
     void addSif(std::vector<Function> &out)
@@ -384,5 +554,10 @@ namespace bozo::libs
         out.push_back({"sceSifSetDma", kSif, setDma});
         out.push_back({"sceSifDmaStat", kSif, dmaStat});
         out.push_back({"sceSifGetOtherData", kSif, getOtherData});
+        out.push_back({"sceSifSetCmdBuffer", kSif, setCmdBuffer});
+        out.push_back({"sceSifAddCmdHandler", kSif, addCmdHandler});
+        out.push_back({"sceSifRemoveCmdHandler", kSif, removeCmdHandler});
+        out.push_back({"sceSifSendCmd", kSif, sendCmd});
+        out.push_back({"isceSifSendCmd", kSif, sendCmd});
     }
 }

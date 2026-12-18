@@ -6,6 +6,8 @@
 #include "bozo/ee/dispatcher.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <vector>
@@ -270,6 +272,21 @@ namespace bozo::libs
             g.ret(1);
         }
 
+        // The game's sceCdCallback handler, told that a command of SCECdFunc `function` ended (spec 8.1).
+        void notifyCallback(Libraries &l, uint32_t function)
+        {
+            CdState &cd = l.cd;
+            if (!cd.callback)
+                return;
+            ee::QueuedHandler h;
+            h.kind = ee::kInvokeLibraryCall;
+            h.pc = cd.callback;
+            h.gp = cd.callbackGp;
+            h.sp = cd.callbackStack;
+            h.a[0] = function;
+            l.queueHandler(h, Resume{});
+        }
+
         void seek(Libraries &l, Guest &g)
         {
             CdState &cd = l.cd;
@@ -277,16 +294,42 @@ namespace bozo::libs
             g.cycles = l.callCycles(cd.driveTime ? kSeekCycles : 0);
             cd.readEnd = l.now(g) + g.cycles;
             cd.head = g.arg(0);
-            if (cd.callback)
+            notifyCallback(l, 4);
+            g.ret(1);
+        }
+
+        // sceCdStandby, sceCdStop, sceCdPause: drive commands with nothing to move (spec 8.1). Accepted (1) and ended
+        // at once, the callback told with their SCECdFunc (5, 6, 7); refused (0) while a read is in progress, as the
+        // SDK refuses a new command then. The streaming ring and the head are kept.
+        void driveCommand(Libraries &l, Guest &g, uint32_t function)
+        {
+            if (l.now(g) < l.cd.readEnd)
             {
-                ee::QueuedHandler h;
-                h.kind = ee::kInvokeLibraryCall;
-                h.pc = cd.callback;
-                h.gp = cd.callbackGp;
-                h.sp = cd.callbackStack;
-                h.a[0] = 4;
-                l.queueHandler(h, Resume{});
+                g.ret(0);
+                return;
             }
+            l.cd.error = 0;
+            notifyCallback(l, function);
+            g.ret(1);
+        }
+        void standby(Libraries &l, Guest &g) { driveCommand(l, g, 5); }
+        void stop(Libraries &l, Guest &g) { driveCommand(l, g, 6); }
+        void pause(Libraries &l, Guest &g) { driveCommand(l, g, 7); }
+
+        // sceCdGetToc(toc): 1 and the 1024 bytes of a CD's table of contents zeroed (its layout is not modelled: the
+        // game that reached it, Kung Fu Fighting's CDVD_init, reads nothing of it); the callback told with
+        // SCECdFuncGetToc (3). 0 while a read is in progress or when the buffer is not guest memory.
+        void getToc(Libraries &l, Guest &g)
+        {
+            uint8_t *toc = g.runtime().memory.hostPointer(g.arg(0), 1024);
+            if (l.now(g) < l.cd.readEnd || !toc)
+            {
+                g.ret(0);
+                return;
+            }
+            std::memset(toc, 0, 1024);
+            l.cd.error = 0;
+            notifyCallback(l, 3);
             g.ret(1);
         }
 
@@ -340,9 +383,22 @@ namespace bozo::libs
             return cd.seekTime && distance >= kLongSeekSectors ? kLongSeekCycles : 0;
         }
 
+        // BOZO_CD_TRACE=1: each read (sector, count, result, callback) to stderr.
+        bool cdTrace()
+        {
+            static const bool on = [] {
+                const char *e = std::getenv("BOZO_CD_TRACE");
+                return e && *e && *e != '0';
+            }();
+            return on;
+        }
+
         void readEnds(Libraries &l, Guest &g, bool ok, uint32_t lbn, uint32_t n)
         {
             CdState &cd = l.cd;
+            if (cdTrace())
+                std::fprintf(stderr, "[cd] read lbn %u x%u -> %s, callback 0x%x, pc 0x%x\n", lbn, n, ok ? "ok" : "FAILED",
+                             cd.callback, g.context()->r[31].uw[0]);
             cd.error = ok ? 0 : -1;
             cd.readBytes=ok?n*kSectorBytes:0;
             // The sectors' time is charged to the caller (timedCompletion: it runs after the call); a seek before them
@@ -641,6 +697,10 @@ namespace bozo::libs
         out.push_back({"sceCdGetDiskType", kCd, diskType});
         out.push_back({"sceCdBreak", kCd, breakCommand});
         out.push_back({"sceCdSeek", kCd, seek, false, true});
+        out.push_back({"sceCdStandby", kCd, standby});
+        out.push_back({"sceCdStop", kCd, stop});
+        out.push_back({"sceCdPause", kCd, pause});
+        out.push_back({"sceCdGetToc", kCd, getToc});
         out.push_back({"sceFsReset", kCd, fsReset});
         out.push_back({"sceCdReadClock", kCd, readClock});
         out.push_back({"sceCdRead", kCd, read, false, true});

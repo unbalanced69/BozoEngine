@@ -78,6 +78,10 @@ namespace bozo::native::irx
         struct CallbackExclusion { int32_t owner; uint32_t token; };
         std::vector<CallbackExclusion> exclusions;
         uint64_t deferredTarget = 0;
+        // setAwaitEeAnswers: the limit (0: off); a user command sent to the EE during an advance (it stops there); the
+        // EE cycle the IOP waits from for the EE's answer (awaiting).
+        uint64_t awaitLimit = 0, awaitFrom = 0;
+        bool commandToEe = false, awaiting = false;
         uint32_t transferSerial = 0;
         uint32_t nextStack = 0x1fe000, invokeDepth = 0;
         // Stacks of deleted tasks (base << 32 | bytes), taken again by the next tasks they fit: a game that creates and
@@ -270,6 +274,12 @@ namespace bozo::native::irx
                 const auto event=*found;events.erase(found);
                 invoke(event.function,event.gp,event.a0,event.a1);
             }
+        }
+        // The EE sent the IOP something: an IOP waiting for its answer goes on (setAwaitEeAnswers).
+        void eeAnswered()
+        {
+            awaiting = false;
+            awaitFrom = 0;
         }
         void deliverFrames()
         {
@@ -698,6 +708,14 @@ namespace bozo::native::irx
                 eeOrigin = eeCycle;
                 origin = true;
             }
+            if (awaiting)
+            {
+                if (awaitFrom == 0)
+                    awaitFrom = eeCycle;
+                if (eeCycle - awaitFrom < awaitLimit)
+                    return;
+                eeAnswered();
+            }
             advance(std::max(cycle, eeCycle >= eeOrigin ? (eeCycle - eeOrigin) / 8 : 0));
         }
         void advance(uint64_t target)
@@ -708,8 +726,16 @@ namespace bozo::native::irx
             deliverFrames();
             runReady();
             unsigned work = 0;
+            commandToEe = false;
             while (true)
             {
+                // A command the IOP just sent the EE: it waits for the answer here (setAwaitEeAnswers).
+                if (commandToEe)
+                {
+                    commandToEe = false;
+                    awaiting = true;
+                    break;
+                }
                 uint64_t next = std::max(target, cycle);
                 bool due = false;
                 for (const auto &[id, t] : timers)
@@ -1858,6 +1884,7 @@ namespace bozo::native::irx
                 const uint32_t header[3]={a2|(extraBytes<<8),extraBytes?destination:0,a0};
                 std::memcpy(data.data(),header,sizeof(header));
                 const auto job=libraries.sif.receiveCommand(a0,data,extraBytes?destination:0,extra);
+                commandToEe=awaitLimit!=0;
                 if(job)copy(a1,data.data(),a2);
                 ret(job);return;
             }
@@ -2327,6 +2354,7 @@ namespace bozo::native::irx
     uint32_t CompiledLibraries::submitCommand(uint32_t command,std::span<const uint8_t> data)
     {
         auto &p = *impl_;
+        p.eeAnswered();
         const auto found=p.commandHandlers.find(command);
         if (command >= p.commandCapacity || found == p.commandHandlers.end())
             throw std::runtime_error("no registered native user command handler");
@@ -2382,6 +2410,7 @@ namespace bozo::native::irx
             p.copy(image.base, image.bytes.data(), uint32_t(image.bytes.size()));
         p.heap.reset(p.heapStart, 0x180000);
         p.libsd.init();
+        p.eeAnswered();
         p.mixer.advanceTo(0);
     }
     audio::Mixer *CompiledLibraries::advanceTo(uint64_t eeCycle)
@@ -2393,6 +2422,13 @@ namespace bozo::native::irx
     void CompiledLibraries::writeBuffer(uint32_t address, const uint8_t *data, uint32_t bytes)
     {
         impl_->copy(address, data, bytes);
+        impl_->eeAnswered();
+    }
+    void CompiledLibraries::setAwaitEeAnswers(uint64_t maxEeCycles)
+    {
+        impl_->awaitLimit = maxEeCycles;
+        if (!maxEeCycles)
+            impl_->eeAnswered();
     }
     uint32_t CompiledLibraries::allocateBuffer(uint32_t bytes) { return impl_->heap.allocate(bytes); }
     bool CompiledLibraries::freeBuffer(uint32_t address) { return impl_->heap.release(address); }

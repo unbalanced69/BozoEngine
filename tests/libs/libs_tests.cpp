@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <span>
 #include <vector>
 #include <filesystem>
 #include <fstream>
@@ -88,6 +89,70 @@ namespace
         eq("linear demux reads the data where it is", m.libs.mpeg.es.size(), sizeof(payload));
         eq("linear demux payload", m.libs.mpeg.es.size() == sizeof(payload) &&
                                        std::memcmp(m.libs.mpeg.es.data(), payload, sizeof(payload)) == 0, 1);
+    }
+
+    // SIF commands, the EE side (libraries.md 14.6): the game's handler table, and sceSifSendCmd's header, extra data and
+    // producer; the set-sreg system command; refused sizes.
+    void sifCommands()
+    {
+        Machine m;
+        uint8_t *ram = m.rt->memory.ram();
+        const uint32_t table = 0x100000, packet = 0x101000, extra = 0x102000;
+        eq("SetCmdBuffer: no table before", m.call("sceSifSetCmdBuffer", {table, 4}), 0);
+        eq("SetCmdBuffer: the old table", m.call("sceSifSetCmdBuffer", {table, 4}), static_cast<int32_t>(table));
+        m.ctx.r[28].uw[0] = 0x123450;
+        eq("AddCmdHandler", m.call("sceSifAddCmdHandler", {1, 0x150108, 0x2199c0}), 0);
+        uint32_t entry[2];
+        std::memcpy(entry, ram + table + 8, sizeof entry);
+        eq("handler entry function", entry[0], 0x150108);
+        eq("handler entry data", entry[1], 0x2199c0);
+        eq("handler gp kept", m.libs.sif.eeCommandGp.at(1), 0x123450);
+        m.call("sceSifRemoveCmdHandler", {1});
+        std::memcpy(entry, ram + table + 8, sizeof entry);
+        eq("removed handler entry", entry[0] | entry[1], 0);
+        eq("removed handler gp", m.libs.sif.eeCommandGp.count(1), 0);
+
+        std::vector<uint8_t> sent, moved;
+        uint32_t sentCommand = 0, movedTo = 0;
+        m.libs.sif.sendCommand = [&](uint32_t command, std::span<const uint8_t> p) {
+            sentCommand = command;
+            sent.assign(p.begin(), p.end());
+            return 7u;
+        };
+        m.libs.sif.transfer = [&](uint32_t to, const uint8_t *data, uint32_t bytes) {
+            movedTo = to;
+            moved.assign(data, data + bytes);
+        };
+        for (uint32_t i = 0; i < 32; ++i)
+            ram[packet + i] = static_cast<uint8_t>(0xA0 + i);
+        for (uint32_t i = 0; i < 64; ++i)
+            ram[extra + i] = static_cast<uint8_t>(i);
+        eq("SendCmd: the producer's id", m.call("sceSifSendCmd", {2, packet, 24, extra, 0x45000, 64}), 7);
+        eq("SendCmd: command", sentCommand, 2);
+        eq("SendCmd: packet bytes", sent.size(), 24);
+        uint32_t header[3];
+        std::memcpy(header, sent.data(), sizeof header);
+        eq("SendCmd: header size word", header[0], 24u | (64u << 8));
+        eq("SendCmd: header destination", header[1], 0x45000);
+        eq("SendCmd: header command", header[2], 2);
+        eq("SendCmd: body kept", sent[16], 0xA0 + 16);
+        eq("SendCmd: header written back", std::memcmp(ram + packet, sent.data(), 12), 0);
+        eq("SendCmd: extra destination", movedTo, 0x45000);
+        eq("SendCmd: extra bytes", moved.size() == 64 && std::memcmp(moved.data(), ram + extra, 64) == 0, 1);
+        moved.clear();
+        eq("isceSifSendCmd: no extra", m.call("isceSifSendCmd", {3, packet, 16, 0, 0, 0}), 7);
+        std::memcpy(header, sent.data(), sizeof header);
+        eq("no extra: size word", header[0], 16);
+        eq("no extra: destination 0", header[1], 0);
+        eq("no extra: nothing moved", moved.size(), 0);
+        eq("SendCmd: packet under 16 bytes refused", m.call("sceSifSendCmd", {2, packet, 12, 0, 0, 0}), 0);
+        eq("SendCmd: packet over 112 bytes refused", m.call("sceSifSendCmd", {2, packet, 128, 0, 0, 0}), 0);
+        uint32_t sreg[2] = {5, 0xCAFE};
+        std::memcpy(ram + packet + 16, sreg, sizeof sreg);
+        sentCommand = 0;
+        eq("set-sreg answered", m.call("sceSifSendCmd", {0x80000001u, packet, 24, 0, 0, 0}) != 0, 1);
+        eq("set-sreg writes the IOP register", m.libs.sif.iopSreg[5], 0xCAFE);
+        eq("set-sreg not sent to the producer", sentCommand, 0);
     }
 
     // sceSifGetOtherData(record, IOP source, EE destination, bytes, mode): the IOP host's bytes copied to the EE at once,
@@ -990,6 +1055,7 @@ int main()
     scriptSticks();
     linearPssDemux();
     sifGetOtherData();
+    sifCommands();
     {
         Machine m;
         m.ctx.fu[12] = std::bit_cast<uint32_t>(2.25f);
@@ -1020,6 +1086,27 @@ int main()
             eq("retired graphics address", bozo::libs::graphicsIo(address), 1);
         for (uint32_t address : {0x10000000u, 0x10007000u, 0x1000B400u, 0x1000B410u, 0x1000E010u, 0x11004000u})
             eq("non-graphics service stays available", bozo::libs::graphicsIo(address), 0);
+    }
+    {
+        // GS CSR: the FIFO reads empty (bits 14-15: 01), with FIELD 0 before any vblank; nothing else is set.
+        bozo::libs::Libraries libs;
+        uint32_t pending = 0;
+        eq("GS CSR reads FIFO empty", static_cast<long long>(bozo::libs::ioLoad(libs, 0x12001000, 8, pending, 0)),
+           static_cast<long long>(bozo::libs::kGsCsrFifoEmpty));
+        eq("GS CSR FIFO field", static_cast<long long>((bozo::libs::ioLoad(libs, 0x12001000, 8, pending, 0) >> 14) & 3), 1);
+        // VSINT: set while vblanks started after the last clear (no dispatcher: none has), cleared by a store of bit 3.
+        libs.io.gsVsintCleared = 0;
+        eq("GS CSR VSINT clear with no vblank since", static_cast<long long>(bozo::libs::ioLoad(libs, 0x12001000, 8, pending, 0) &
+                                                                             bozo::libs::kGsCsrVsint), 0);
+        bozo::libs::ioStore(libs, 0x12001000, 8, bozo::libs::kGsCsrVsint, 0);
+        eq("GS CSR VSINT store records the vblank count", static_cast<long long>(libs.io.gsVsintCleared), 0);
+        // FINISH: set by a GIF transfer's completion, cleared by a store of bit 1.
+        libs.io.gsFinish = true;
+        eq("GS CSR FINISH set", static_cast<long long>(bozo::libs::ioLoad(libs, 0x12001000, 8, pending, 0) &
+                                                       bozo::libs::kGsCsrFinish), 2);
+        bozo::libs::ioStore(libs, 0x12001000, 8, bozo::libs::kGsCsrFinish, 0);
+        eq("GS CSR FINISH cleared by its store", static_cast<long long>(bozo::libs::ioLoad(libs, 0x12001000, 8, pending, 0) &
+                                                                       bozo::libs::kGsCsrFinish), 0);
     }
     {
         // T0 on a temporary guest context must use that call's clock, including its reset epoch.

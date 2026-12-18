@@ -240,6 +240,21 @@ namespace bozo::libs
             fields(a, m.strChannels);
         a.end();
 
+        // The EE side of SIF commands: a section of its own after "sif" (a state written before it has none).
+        const auto sifCommands = [&] {
+            if (a.loading() && !a.nextIs("sif-commands"))
+            {
+                sif.eeCommandTable = sif.eeCommandCapacity = 0;
+                sif.eeCommandGp.clear();
+                sif.eeCommandPackets.clear();
+                sif.eeCommandSerial = 0;
+                return;
+            }
+            a.begin("sif-commands");
+            fields(a, sif.eeCommandTable, sif.eeCommandCapacity, sif.eeCommandGp, sif.eeCommandPackets,
+                   sif.eeCommandSerial);
+            a.end();
+        };
         a.begin("sif");
         fields(a, sif.rpcId, sif.bindAttempts, sif.bound, sif.sreg, sif.dmaId, sif.modules);
         {
@@ -267,6 +282,7 @@ namespace bozo::libs
                 a.end();
             }
         }
+        sifCommands();
 
         // A state written before the 989SND driver was saved goes on with the timers: the driver stays as it is.
         if (!(a.loading() && a.nextIs("timers")))

@@ -22,8 +22,13 @@
 #include <thread>
 #include <unordered_map>
 
-#if defined(__GNUC__) || defined(__clang__)
+// The Itanium C++ ABI demangler: GCC and clang targeting it (MinGW, Linux). clang targeting the MSVC ABI has no
+// cxxabi.h (and MSVC-mangled names); the names are then shown as they are.
+#if defined(__has_include)
+#if __has_include(<cxxabi.h>)
 #include <cxxabi.h>
+#define BOZO_PROFILER_CXXABI 1
+#endif
 #endif
 
 #if defined(_WIN32)
@@ -198,7 +203,7 @@ namespace bozo::app::profiler
         std::string readable(const std::string &mangled)
         {
             std::string name = mangled;
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(BOZO_PROFILER_CXXABI)
             int status = 0;
             if (char *d = abi::__cxa_demangle(mangled.c_str(), nullptr, nullptr, &status))
             {

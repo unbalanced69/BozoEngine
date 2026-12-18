@@ -243,6 +243,15 @@ namespace bozo::ee
         // kernel.md section 3b). The free host does: an exception's unwinding cost ~20 us a stop (the 1P match's
         // jumps through registers, dbsTraverse's table, stop a few hundred times a second).
         bool jumpStops = false;
+        // Whether the jump is available on this compiler. clang targeting the MSVC ABI (x86_64-pc-windows-msvc) gets
+        // __builtin_setjmp wrong there: it saves the frame address (rbp minus the Win64 frame offset) where its landing
+        // code expects rbp itself, so the locals it reloads after the jump (this) are read from the wrong slot. There a
+        // stop always throws. GCC (MinGW, Linux) and clang on other targets are unaffected.
+#if defined(_WIN32) && defined(__clang__) && !defined(__MINGW32__)
+        static constexpr bool kJumpStopsAvailable = false;
+#else
+        static constexpr bool kJumpStopsAvailable = true;
+#endif
         // Whether each frame keeps the context it stopped with (Frame::last, the CTX record's words: calllog.md 4.4).
         // Only the call-log host reads them.
         bool keepStopWords = true;

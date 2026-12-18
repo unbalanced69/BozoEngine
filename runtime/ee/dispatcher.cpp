@@ -244,8 +244,9 @@ namespace bozo::ee
     {
         ctx->pc = pc;
         ++stops;
-        if (stopJump_)
-            __builtin_longjmp(stopJump_, 1);
+        if constexpr (kJumpStopsAvailable)
+            if (stopJump_)
+                __builtin_longjmp(stopJump_, 1);
         throw StopGuest{};
     }
 
@@ -836,7 +837,7 @@ namespace bozo::ee
         inGuest_ = true;
         lastHandlerEnded_ = false;
         bool ended = false;
-        if (jumpStops)
+        if (jumpStops && kJumpStopsAvailable)
             ended = enterCatchingStops(ctx);
         else
             try

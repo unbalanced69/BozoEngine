@@ -313,6 +313,46 @@ namespace bozo::mmi
         hi1 = odd.ud[1];
         return even;
     }
+    // pmaddh / phmadh (EE Core Instruction Set manual): the eight signed 16 x 16 products p0..p7 of the halfword lanes.
+    // The accumulators' words are LO = {w0, w1, w2, w3} (LO, LO1) and HI likewise; products 0, 1, 4, 5 belong to LO's
+    // words 0, 1, 2, 3 and products 2, 3, 6, 7 to HI's. rd = {LO.w0, HI.w0, LO.w2, HI.w2}. Sums wrap at 32 bits.
+    inline void accWords(uint64_t lo, uint64_t lo1, uint64_t hi, uint64_t hi1, uint32_t (&l)[4], uint32_t (&h)[4])
+    {
+        l[0] = static_cast<uint32_t>(lo), l[1] = static_cast<uint32_t>(lo >> 32), l[2] = static_cast<uint32_t>(lo1),
+        l[3] = static_cast<uint32_t>(lo1 >> 32);
+        h[0] = static_cast<uint32_t>(hi), h[1] = static_cast<uint32_t>(hi >> 32), h[2] = static_cast<uint32_t>(hi1),
+        h[3] = static_cast<uint32_t>(hi1 >> 32);
+    }
+    inline V accStore(const uint32_t (&l)[4], const uint32_t (&h)[4], uint64_t &lo, uint64_t &lo1, uint64_t &hi, uint64_t &hi1)
+    {
+        lo = l[0] | static_cast<uint64_t>(l[1]) << 32;
+        lo1 = l[2] | static_cast<uint64_t>(l[3]) << 32;
+        hi = h[0] | static_cast<uint64_t>(h[1]) << 32;
+        hi1 = h[2] | static_cast<uint64_t>(h[3]) << 32;
+        V d;
+        d.uw[0] = l[0], d.uw[1] = h[0], d.uw[2] = l[2], d.uw[3] = h[2];
+        return d;
+    }
+    inline uint32_t productH(V s, V t, int i) { return static_cast<uint32_t>(static_cast<int32_t>(s.sh[i]) * t.sh[i]); }
+    // pmaddh: each product added to its accumulator word.
+    inline V pmaddh(V s, V t, uint64_t &lo, uint64_t &lo1, uint64_t &hi, uint64_t &hi1)
+    {
+        uint32_t l[4], h[4];
+        accWords(lo, lo1, hi, hi1, l, h);
+        l[0] += productH(s, t, 0), l[1] += productH(s, t, 1), h[0] += productH(s, t, 2), h[1] += productH(s, t, 3);
+        l[2] += productH(s, t, 4), l[3] += productH(s, t, 5), h[2] += productH(s, t, 6), h[3] += productH(s, t, 7);
+        return accStore(l, h, lo, lo1, hi, hi1);
+    }
+    // phmadh: pairs of products summed: LO.w0 = p1 + p0, HI.w0 = p3 + p2, LO.w2 = p5 + p4, HI.w2 = p7 + p6. The manual
+    // leaves the accumulators' odd words undefined; they are kept.
+    inline V phmadh(V s, V t, uint64_t &lo, uint64_t &lo1, uint64_t &hi, uint64_t &hi1)
+    {
+        uint32_t l[4], h[4];
+        accWords(lo, lo1, hi, hi1, l, h);
+        l[0] = productH(s, t, 1) + productH(s, t, 0), h[0] = productH(s, t, 3) + productH(s, t, 2);
+        l[2] = productH(s, t, 5) + productH(s, t, 4), h[2] = productH(s, t, 7) + productH(s, t, 6);
+        return accStore(l, h, lo, lo1, hi, hi1);
+    }
 #if BOZO_MMI_SSE2
     inline V pcpyld(V s, V t) { return fromSse(_mm_unpacklo_epi64(toSse(t), toSse(s))); }
 #else

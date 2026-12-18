@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <format>
 #include <utility>
 
 namespace bozo
@@ -148,7 +149,7 @@ namespace bozo
         for (size_t i = 0; i + 1 < functions_.size(); ++i)
             if (functions_[i].end > functions_[i + 1].start)
             {
-                stats_.warnings.push_back("function symbols overlap at 0x" + std::to_string(functions_[i + 1].start));
+                stats_.warnings.push_back(std::format("function symbols overlap at 0x{:x}", functions_[i + 1].start));
                 functions_[i].end = functions_[i + 1].start;
             }
         stats_.symbolFunctions = static_cast<uint32_t>(functions_.size());

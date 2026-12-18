@@ -54,7 +54,7 @@ namespace bozo::host
             std::fprintf(stderr, "[graphics] native submission/completion; retired graphics registers and DMA polls are guarded\n");
         // Stops jump back to the dispatcher (nothing on the way holds anything to destroy: dispatcher.h), and no frame
         // keeps the context words only the call-log host compares.
-        d.jumpStops = true;
+        d.jumpStops = ee::Dispatcher::kJumpStopsAvailable;
         d.keepStopWords = false;
         d.kernel().setObserver(this);
         d.runtime().port = this;
@@ -176,6 +176,12 @@ namespace bozo::host
         }
         catch (const ee::EndRun &)
         {
+        }
+        catch (const std::exception &e)
+        {
+            // A native service that refuses (an unanswered SDK contract, guest memory out of range) ends the run as a
+            // fault does, with its reason, instead of terminating the process.
+            endReason_ = std::string("FAULT: ") + e.what();
         }
         stopSoundWatcher();
         if (writing_)
@@ -393,6 +399,15 @@ namespace bozo::host
         }
         if (soundDue_.load(std::memory_order_relaxed))
             stallSound(ctx);
+        if (opt_.advanceLibrariesPerField && opt_.sound && libs_.audioProvider)
+        {
+            const uint64_t at = ctx ? d_->now(ctx) : d_->now();
+            if (at - lastStallAdvance_ >= d_->kernel().field() / opt_.advanceLibrariesPerField)
+            {
+                lastStallAdvance_ = at;
+                libs_.audioProvider(at);
+            }
+        }
         if (opt_.advanceLibrariesWhileStalled && opt_.sound && libs_.audioProvider)
         {
             const uint64_t at = ctx ? d_->now(ctx) : d_->now(), quarter = d_->kernel().field() / 4;
@@ -481,6 +496,12 @@ namespace bozo::host
     // ---- Frames ------------------------------------------------------------------------------------------------
 
     void FreeHost::frameEnd(Runtime *, R5900Context *ctx) { endFrame(ctx); }
+
+    void FreeHost::invoked(ee::Dispatcher &, const ee::Thread &, const ee::Frame &frame, bool)
+    {
+        if (frame.kind == ee::kInvokeSifCommand)
+            libs::placeEeCommand(libs_, frame.tag, frame.a[0]);
+    }
 
     bool FreeHost::callLibrary(Runtime *, R5900Context *ctx, uint32_t address)
     {

@@ -426,6 +426,8 @@ translation.h` (the format is in its header). The `translation` suite checks bot
 | `sceCdSync(0)` | waits for the read to end: when it waits, a vblank wait (reason 4, its result 0, no completion) until the vblank the drive is done by; then 0 |
 | `sceCdSync(1)` | 1 while a read is in progress, else 0 |
 | `sceCdGetError()` | the last read's error: 0 |
+| `sceCdStandby()`, `sceCdStop()`, `sceCdPause()` | 1, ended at once, the callback told with SCECdFunc 5 / 6 / 7; 0 (refused) while a read is in progress. Nothing else changes (the head, the stream). Reached by Kung Fu Fighting's CD layer (`sceCdStop` in its init) |
+| `sceCdGetToc(toc)` | 1 and 1024 zeroed bytes (a CD's TOC; the layout is not modelled: Kung Fu Fighting, the game that reached it, ignores it), the callback told with SCECdFunc 3; 0 while a read is in progress |
 | `sceCdStInit(sectors, banks, buffer)` | 1; the ring's size (TMB: 0x50 sectors in 5 banks) |
 | `sceCdStStart(lbn, mode)`, `sceCdStStop()` | 1; the stream starts at `lbn` / stops |
 | `sceCdStPause()`, `sceCdStResume()` | 1; the drive stops reading into the ring (what it holds stays readable) / reads on from that cycle |
@@ -690,9 +692,14 @@ structure or issuing display-register writes; the native renderer/platform layer
 
 The four timers are counts read from the EE clock, the one clock every other time here is on. T0 and T3 sharing it is
 what makes SC3's frame budget the console's whatever the host's speed: a poll of T3 that sees the same count charges a
-line, so 256 changes of it take 256 lines of EE time and T0 reads about 9,400. Between reads nothing counts, no compare
-is made and no timer interrupt is raised; the OVFF and EQUF bits of a mode stay as written, so the library code that
-waits on them (libkernel's timer library: `kernel.md` K3) does not work through these registers.
+line, so 256 changes of it take 256 lines of EE time and T0 reads about 9,400. Between reads nothing counts, with one
+exception: a timer whose mode sets CUE (bit 7) and CMPE (bit 8) has a deadline at the cycle its count next equals COMP
+(the low 16 bits). There EQUF (bit 10) is set, ZRET (bit 6) restarts the count at 0, the next compare is scheduled and
+the timer's INTC cause (9 + n: T0 9 ... T3 12) is raised, running the handlers `AddIntcHandler` installed if the cause
+is enabled. Kung Fu Fighting's EA library ticks its cooperative task loop from T1 at 100 Hz this way (`tmrint`); its
+movie player waits on that tick. Every timer store reschedules the compare; a MODE store that changes the clock
+restarts the count from its current value; EQUF and OVFF are cleared by writing 1. Overflow (OVFE) raises nothing.
+The deadline is saved with the state (`Libraries::scheduleDeadline`, kind `kDeadlineHardTimerCompare`).
 
 `FreeOptions::profileIo` collects remaining device accesses by guest PC and address in `FreeStats::ioSites`.
 BC0F and BC0T count there too, as reads of `kCop0ConditionSite`.
@@ -703,10 +710,10 @@ graphics guard rejects any attempt to access retired graphics devices before the
 |---|---|---|
 | 0x10000000 | T0_COUNT | the count written last plus the periods since (T0_MODE 0x82: BUSCLK/256, a count every 512 EE cycles); a load that reads the same count as the previous one (a poll) leaves the period, 512 cycles, pending (charged at the next checkpoint: `calllog.md` section 2) |
 | 0x10000010 | T0_MODE | kept (0x82) |
-| 0x10000020 | T0_COMP | kept; nothing compares |
+| 0x10000020 | T0_COMP | kept (16 bits); compared when T0_MODE sets CUE and CMPE (above) |
 | 0x10000800, 0x10001000, 0x10001800 + 0, 0x10, 0x20 | T1, T2, T3: COUNT, MODE, COMP | as T0, with the clock T`n`_MODE names: BUSCLK, /16, /256, or (3) the horizontal blank, `field x 2 / lines` EE cycles (`kernel.md` section 2). T3's mode is 0x83 from boot: it counts horizontal blanks without the game setting it (SC3's boot calibration measures T0 over 256 of them: 0x12d6c8 on) |
 | (any store) | a port's store patch | a store the port's patch names (`bozo::port::setStorePatch`, by its instruction: the externals' `store` lines) is made as an out-call without its effect (match1p #62516600: TMB's dialog kick, logged, no completion after it) |
-| 0x12001000 | GS CSR (loads) | FIELD (bit 13) the vblank count's parity, nothing else (TMB's vblankHandler reads it inside its override: boot #729700 on). A port's own access (`bozo::port::ioRead32` / `ioWrite32`) is not the game's: a store of its does not complete channel 4's transfer (match1p #14450438); a T0 read of its is a poll as the game's, a T0 write keeps the last read, its (#34736003) and the game's alike (stage-level0 #13062314: the game read 0, wrote 0 and read 0: a poll), and the EE time the port charges (`bozo::port::accountCycles`, TMB's frame end) takes the poll's pending cycles as a checkpoint would (#17538393, #17541951) |
+| 0x12001000 | GS CSR (loads) | FIELD (bit 13) the vblank count's parity (TMB's vblankHandler reads it inside its override: boot #729700 on); FIFO (bits 14-15) 01, empty, as nothing sent to the GS is ever queued (Kung Fu Fighting's `PS2_flushwindow` waits for it); VSINT (bit 3) set by each vblank start until a store with bit 3 set clears it (Kung Fu Fighting's `Screen_WaitVSync`); FINISH (bit 1) set as a VIF1 or GIF transfer completes (at its start: the GS has taken all of it, a FINISH register write included) until a store with bit 1 set clears it (Kung Fu Fighting's `PS2_sync`); nothing else. Stores: only the VSINT and FINISH clears have an effect. A port's own access (`bozo::port::ioRead32` / `ioWrite32`) is not the game's: a store of its does not complete channel 4's transfer (match1p #14450438); a T0 read of its is a poll as the game's, a T0 write keeps the last read, its (#34736003) and the game's alike (stage-level0 #13062314: the game read 0, wrote 0 and read 0: a poll), and the EE time the port charges (`bozo::port::accountCycles`, TMB's frame end) takes the poll's pending cycles as a checkpoint would (#17538393, #17541951) |
 | 0x10008000-30 | VIF0 CHCR, MADR, QWC, TADR | a start (CHCR STR) completes at once: D_STAT bit 0 and the DMAC interrupt (the kernel runs or keeps it); a chain start notes the microcode image (section 10) |
 | 0x10009000-30 | VIF1 | as VIF0 (D_STAT bit 1): TMB's 3D packets, 2.5M kicks in match1p |
 | 0x1000a000-30 | GIF | immediate native completion (bit 2); no chain or packet is read, regardless of PRE/PRIM |

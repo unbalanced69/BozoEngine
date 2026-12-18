@@ -142,6 +142,9 @@ namespace bozo::ee
     constexpr uint32_t kHandlerStackTop = 0x1FFFFF0u; // the stack handlers run on (one 16 KB area per thread)
     constexpr uint32_t kHandlerStackBytes = 0x4000u;
     constexpr uint32_t kHandlerCallAreaBytes = 0x80u; // eight 128-bit argument/home slots
+    // A SIF command handler's packet (kInvokeSifCommand): reserved on the handler's own stack, the largest packet (112
+    // bytes) rounded up; its address is the handler's a0 (libraries.md 14.6).
+    constexpr uint32_t kSifCommandPacketBytes = 0x80u;
     constexpr uint32_t kUndeclaredStackBytes = 0x100000u; // a SetupThread of size 0: the stack taken below its top
     constexpr uint64_t kNoCall = ~0ull;
 
