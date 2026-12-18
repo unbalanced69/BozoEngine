@@ -529,13 +529,19 @@ namespace bozo::ee
     {
         // VPU-STAT: no VU is ever running. Native VU0 microprograms finish inside the VCALLMS that starts them, and VU1's
         // work is the port's (drawn natively when its transfer starts), so a game polling for either sees them idle.
-        if (reg == 29)
+        // FBRST reads 0 as well: its force-break and reset bits clear themselves, and the debug and trap enables (DE, TE)
+        // are not kept (nothing breaks or traps). libvu0's sceVpu0Reset and libgraph's sceGsResetPath read it to set a
+        // reset bit (Shrek SuperSlam, 0x2b6630).
+        if (reg == 29 || reg == 28)
             return 0;
         host_.fault(*this, ctx, std::format("cfc2 {} at 0x{:x}", reg, ctx->pc));
         return 0;
     }
     void Dispatcher::vu0ControlWrite(R5900Context *ctx, Runtime *, uint32_t reg, uint32_t)
     {
+        // FBRST: a VU reset or force break has nothing to stop or clear, no VU is ever running.
+        if (reg == 28)
+            return;
         host_.fault(*this, ctx, std::format("ctc2 {} at 0x{:x}", reg, ctx->pc));
     }
 
