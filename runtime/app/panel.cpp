@@ -105,6 +105,7 @@ namespace bozo::app
         std::string openTab;   // PS2X_SETTINGS_OPEN's tab, selected once
         std::string iniPath;   // imgui.ini (ImGui keeps the pointer)
         int controlsPlayer = 0;
+        int players = input::kPlayers; // setPlayers: the players the Controls tab offers
         int bindingAction = -1; // the action an Add waits an input for (-1: none)
         int selectedAction = input::Cross; // the Controls tab's button being set (one at a time)
         double gameFps = 0.0, presentFps = 0.0, frameMs = 0.0;
@@ -280,6 +281,12 @@ namespace bozo::app
             content();
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    }
+
+    void Panel::setPlayers(int players)
+    {
+        impl_->players = std::clamp(players, 1, input::kPlayers);
+        impl_->controlsPlayer = std::min(impl_->controlsPlayer, impl_->players - 1);
     }
 
     void Panel::drawControlsTab()
@@ -894,7 +901,7 @@ namespace bozo::app
                     pick = i;
                 ImGui::SameLine();
                 std::string users;
-                for (int other = 0; other < input::kPlayers; ++other)
+                for (int other = 0; other < players; ++other)
                     if ((chosen[static_cast<size_t>(other)] < 0 ? other : chosen[static_cast<size_t>(other)]) == i)
                         users += (users.empty() ? "player " : ", ") + std::to_string(other + 1);
                 ImGui::TextDisabled("%s%s%s", pads[static_cast<size_t>(i)].kind.c_str(), users.empty() ? "" : " - ", users.c_str());
@@ -908,7 +915,7 @@ namespace bozo::app
             }
         };
 
-        for (int player = 0; player < input::kPlayers; ++player)
+        for (int player = 0; player < players; ++player)
         {
             if (player)
                 ImGui::SameLine();
