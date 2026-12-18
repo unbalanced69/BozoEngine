@@ -284,7 +284,15 @@ namespace bozo::audio
         sync();
     }
 
-    uint32_t Libsd::batchOne(uint32_t function, uint32_t entry, uint32_t value)
+    void Libsd::sendEe(uint32_t ee, uint32_t iop, uint32_t bytes)
+    {
+        std::vector<uint8_t> data(bytes);
+        for (uint32_t i = 0; i < bytes; ++i)
+            data[i] = r8(iop + i);
+        m_host.writeEe(ee, data.data(), bytes);
+    }
+
+    uint32_t Libsd::batchOne(uint32_t function, uint32_t entry, uint32_t value, uint32_t returns)
     {
         switch (function)
         {
@@ -292,8 +300,19 @@ namespace bozo::audio
         case 0x02: setSwitch(entry, value); return 0u;
         case 0x03: setAddr(entry, value); return 0u;
         case 0x04: setCoreAttr(entry, value); return 0u;
-        case 0x05: w32(entry, value); return 0u; // a write to IOP memory
-        case 0x10: return getParam(entry);
+        case 0x05: w32(value, entry); return 0u; // entry written to IOP memory at value
+        case 0x06: // entry written to EE memory at value
+        {
+            const uint8_t data[4] = {static_cast<uint8_t>(entry), static_cast<uint8_t>(entry >> 8u), 0u, 0u};
+            m_host.writeEe(value, data, 4u);
+            return 0u;
+        }
+        case 0x07: // the results so far (entry bytes of returns) to EE memory at value
+            if (returns != 0u)
+                sendEe(value, returns, entry);
+            return 0u;
+        case 0x10:
+        case 0x11: return getParam(entry);
         case 0x12: return getSwitch(entry);
         case 0x13: return getAddr(entry);
         case 0x14: return getCoreAttr(entry);
@@ -307,7 +326,7 @@ namespace bozo::audio
         for (uint32_t i = 0; i < count; ++i)
         {
             const uint32_t at = batch + i * 8u;
-            const uint32_t result = batchOne(r16(at), r16(at + 2u), r32(at + 4u));
+            const uint32_t result = batchOne(r16(at), r16(at + 2u), r32(at + 4u), returns);
             if (returns != 0u)
                 w32(returns + i * 4u, result);
         }
@@ -322,11 +341,19 @@ namespace bozo::audio
         {
             const uint32_t at = batch + i * 8u;
             const uint32_t function = r16(at), entry = r16(at + 2u), value = r32(at + 4u);
+            if (function >= 0x05u && function <= 0x07u) // memory writes: no voice in them
+            {
+                batchOne(function, entry, value, returns);
+                if (returns != 0u)
+                    w32(returns + written * 4u, 0u);
+                ++written;
+                continue;
+            }
             for (uint32_t voice = 0; voice < 24u; ++voice)
             {
                 if ((voices & (1u << voice)) == 0u)
                     continue;
-                const uint32_t result = batchOne(function, (entry & ~0x3Eu) | (voice << 1u), value);
+                const uint32_t result = batchOne(function, (entry & ~0x3Eu) | (voice << 1u), value, returns);
                 if (returns != 0u)
                     w32(returns + written * 4u, result);
                 ++written;

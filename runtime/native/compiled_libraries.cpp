@@ -242,6 +242,16 @@ namespace bozo::native::irx
             // Hardware work keeps its time even when transfer latency is dropped.
             events.push_back({cycle + duration, fn, a0, a1, gp, readyAudioCompletions});
         }
+        void writeEe(uint32_t address, const uint8_t *data, uint32_t bytes) override
+        {
+            auto *dispatcher = libraries.dispatcher();
+            if (!dispatcher) throw std::runtime_error("a libsd batch's write to the EE requires attached EE data");
+            auto &ee = dispatcher->runtime().memory;
+            auto *to = ee.hostPointer(address, bytes);
+            if (!to || to < ee.ram() || uint64_t(to - ee.ram()) + bytes > 0x2000000u)
+                throw std::runtime_error("a libsd batch's write to the EE is outside EE RAM");
+            std::memcpy(to, data, bytes);
+        }
         void deliverReadyAudio()
         {
             if (!readyAudioCompletions || deliveringReadyAudio || !exclusions.empty()) return;

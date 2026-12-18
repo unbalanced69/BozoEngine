@@ -166,6 +166,14 @@ namespace
         uint64_t iopCycle() override { return cycle; }
         uint8_t *iopRam() override { return ram.data(); }
         uint32_t iopRamBytes() override { return static_cast<uint32_t>(ram.size()); }
+        std::vector<uint8_t> ee = std::vector<uint8_t>(0x100u, 0u);
+        void writeEe(uint32_t address, const uint8_t *data, uint32_t bytes) override { std::memcpy(&ee[address], data, bytes); }
+        uint32_t ee32(uint32_t at) const
+        {
+            uint32_t v;
+            std::memcpy(&v, &ee[at], 4);
+            return v;
+        }
         void interruptCall(uint32_t function, uint32_t a0, uint32_t a1, uint32_t gp, uint32_t delay) override
         {
             calls.push_back(Call{function, a0, a1, gp, delay});
@@ -281,6 +289,26 @@ namespace
         sd.call(15u, proc, 0u, r);
         eq("sceSdProcBatch returns the count", r, 4);
         eq("SSA read back", m.start(1, 3), 0x5000);
+        // Reads sent to the EE, as SuperSlam's sDriver does for its voices' play positions (NAX): the results, then
+        // function 7 {bytes, EE address}; also functions 6 (a value to the EE) and 5 (a value to IOP memory).
+        const uint32_t reads[5][3] = {{0x13u, 0x2040u | (3u << 1u) | 1u, 0u},
+                                      {0x11u, 0x0200u | (3u << 1u) | 1u, 0u},
+                                      {0x07u, 8u, 0x20u},
+                                      {0x06u, 0xABCDu, 0x40u},
+                                      {0x05u, 0x1234u, 0x92000u}};
+        for (uint32_t i = 0; i < 5u; ++i)
+        {
+            host.w16(batch + 0x100u + i * 8u, static_cast<uint16_t>(reads[i][0]));
+            host.w16(batch + 0x102u + i * 8u, static_cast<uint16_t>(reads[i][1]));
+            host.w32(batch + 0x104u + i * 8u, reads[i][2]);
+        }
+        const uint32_t readProc[5] = {batch + 0x100u, 0x91100u, 5u};
+        sd.call(15u, readProc, 0u, r);
+        eq("a batch's address read, sent to the EE", host.ee32(0x20u), 0x5000);
+        eq("a batch's parameter read, sent to the EE", host.ee32(0x24u), 0x1000);
+        eq("only the bytes asked for reach the EE", host.ee32(0x28u), 0);
+        eq("a batch's value written to the EE", host.ee32(0x40u), 0xABCD);
+        eq("a batch's value written to IOP memory", host.r32(0x92000u), 0x1234);
         host.cycle = 768u * 300u + 5u; // 200 samples after the KON: 989SND's next tick
         const uint32_t envx[5] = {0x0500u | (3u << 1u) | 1u};
         sd.call(6u, envx, 0u, r);

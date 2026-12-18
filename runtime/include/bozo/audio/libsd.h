@@ -39,6 +39,9 @@ namespace bozo::audio
         {
             interruptCall(function, a0, a1, gp, duration);
         }
+        // Writes to EE memory as a SIF DMA does: what a batch sends the EE (its functions 6 and 7). A host with no EE
+        // side leaves it out.
+        virtual void writeEe(uint32_t /*address*/, const uint8_t * /*data*/, uint32_t /*bytes*/) {}
     };
 
     class Libsd
@@ -69,6 +72,7 @@ namespace bozo::audio
         void setCoreAttr(uint32_t entry, uint32_t value); // 11
         uint32_t getCoreAttr(uint32_t entry);             // 12
         // 15, 16: batches of 8-byte entries {u16 function, u16 entry, u32 value} in IOP memory; results to returns.
+        // Functions 6 and 7 send the EE a value, or the results so far (entry bytes of returns).
         uint32_t procBatch(uint32_t batch, uint32_t returns, uint32_t count);
         uint32_t procBatchEx(uint32_t batch, uint32_t returns, uint32_t count, uint32_t voices);
         // 17: mode 0 (or 3) writes, 1 reads, 2 stops; done when it returns, the channel's end signalled after.
@@ -120,7 +124,8 @@ namespace bozo::audio
     private:
         void walk(state::Archive &a, bool handler); // serialize, in one layout
         void sync();
-        uint32_t batchOne(uint32_t function, uint32_t entry, uint32_t value);
+        uint32_t batchOne(uint32_t function, uint32_t entry, uint32_t value, uint32_t returns);
+        void sendEe(uint32_t ee, uint32_t iop, uint32_t bytes);
         void transferDone(uint32_t channel, uint32_t work = 0u); // work: hardware time before the end (IOP cycles)
         void inputHalf(uint32_t channel, uint32_t half);
         void spu2Interrupt(int core); // the mixer reached a core's IRQ address
