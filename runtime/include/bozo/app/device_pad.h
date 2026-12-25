@@ -35,6 +35,9 @@ namespace bozo::app
         // devices read through the bindings and the rumble applied.
         void handle(const SDL_Event &event);
         void update(bool focused);
+        // Window thread, between updates (while it waits for the game's next picture): the keyboard and gamepads read
+        // again, so a game frame that starts late in the wait has the buttons as they are, not as the loop began.
+        void poll(bool focused);
         // Window thread: while the settings window (F2) holds them, the keyboard, the mouse or the gamepads do not reach
         // the game (the gamepads then steer the settings window), and the cursor is not captured.
         void setHeld(bool keyboard, bool mouse, bool gamepads = false);

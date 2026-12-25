@@ -48,7 +48,11 @@ namespace bozo::app
         uint64_t wheelUpUntil = 0, wheelDownUntil = 0; // SDL_GetTicks
         bool captured = false;
 
-        // What the game reads (game thread), written each update (window thread).
+        // The last update's devices and gamepads (window thread), for the polls until the next.
+        input::Devices polledDevices;
+        std::array<SDL_Gamepad *, input::kPlayers> polledPads{};
+
+        // What the game reads (game thread), written each update and poll (window thread).
         std::mutex mutex;
         std::array<libs::PadInputState, input::kPlayers> states{};
 
@@ -295,6 +299,8 @@ namespace bozo::app
             m.states = states;
         }
         m.windowActions = windowActions;
+        m.polledDevices = devices;
+        m.polledPads = pads;
 
         // Rumble: what the game asks, sent when it changes and again before the last one runs out; nothing while the
         // window is in the background.
@@ -326,6 +332,27 @@ namespace bozo::app
             m.sentAt[static_cast<size_t>(player)] = now;
             was = want ? g : nullptr;
         }
+    }
+
+    void DevicePad::poll(bool focused)
+    {
+        Impl &m = *impl_;
+        if (!m.enumerated || !(focused || m.background))
+            return;
+        SDL_PumpEvents(); // SDL's keyboard and gamepad states follow; the events wait for the window's loop
+        input::Devices devices = m.polledDevices; // the mouse's stick stays: its speed is counted a loop
+        if (devices.keys)
+            devices.keys = SDL_GetKeyboardState(&devices.keyCount);
+        std::array<libs::PadInputState, input::kPlayers> states{};
+        for (int player = 0; player < input::kPlayers; ++player)
+        {
+            SDL_Gamepad *g = m.polledPads[static_cast<size_t>(player)];
+            if (player == 0 || g)
+                states[static_cast<size_t>(player)] = input::padState(player, devices, m.heldPads ? nullptr : g);
+            states[static_cast<size_t>(player)].connected = player == 0 || g != nullptr;
+        }
+        std::lock_guard<std::mutex> lock(m.mutex);
+        m.states = states;
     }
 
     void DevicePad::read(uint32_t, int player, libs::PadInputState &out)

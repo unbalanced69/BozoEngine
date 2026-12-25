@@ -2675,6 +2675,34 @@ void main()
                 start = end;
             }
         };
+        // The rectangle a batch's triangles cover in the target's pixels, bottom-up, a pixel more each way (the whole
+        // target with a corner behind the eye, or corners moved for a frame between). false: nothing of it shows.
+        const auto batchRect = [&](const Batch &batch, const float *matrix, Rect &rect)
+        {
+            rect = Rect{0, 0, drawWidth, drawHeight};
+            if ((lerping && batch.idFirst >= 0) || static_cast<size_t>(batch.first) + batch.count > frame->vertices.size())
+                return true;
+            const float sx = static_cast<float>(drawWidth) / screen.width, sy = static_cast<float>(drawHeight) / screen.height;
+            float lx = 1e30f, ly = 1e30f, hx = -1e30f, hy = -1e30f;
+            for (uint32_t k = 0; k < batch.count; ++k)
+            {
+                const auto &v = frame->vertices[static_cast<size_t>(batch.first) + k];
+                const float cw = matrix[3] * v.x + matrix[7] * v.y + matrix[11] * v.z + matrix[15];
+                if (!(cw > 0.0f))
+                    return true;
+                const float px = ((matrix[0] * v.x + matrix[4] * v.y + matrix[8] * v.z + matrix[12]) / cw - screen.originX) * sx;
+                const float py = static_cast<float>(drawHeight) -
+                                 ((matrix[1] * v.x + matrix[5] * v.y + matrix[9] * v.z + matrix[13]) / cw - screen.originY) * sy;
+                if (!std::isfinite(px) || !std::isfinite(py))
+                    return true;
+                lx = std::min(lx, px); hx = std::max(hx, px);
+                ly = std::min(ly, py); hy = std::max(hy, py);
+            }
+            const auto at = [](float value, int limit) { return static_cast<int>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
+            rect = Rect{at(std::floor(lx) - 1.0f, drawWidth), at(std::floor(ly) - 1.0f, drawHeight),
+                        at(std::ceil(hx) + 1.0f, drawWidth), at(std::ceil(hy) + 1.0f, drawHeight)};
+            return rect.x1 > rect.x0 && rect.y1 > rect.y0;
+        };
         // The frame's commands go to the GPU in pieces: a flush before the first batch and every 256 after it (and one
         // before the swap, in the window). Sent whole, NVIDIA's driver (595.97, RTX 5070 Ti) sometimes hung the GPU: a
         // TDR (Display 4101, nvlddmkm 153) that reset the display driver for every GL process on the machine, the process
@@ -3000,11 +3028,17 @@ void main()
                 g.BindTexture(gl::kTexture2D, gpu.dateCopy);
                 g.TexParameteri(gl::kTexture2D, gl::kTextureMinFilter, gl::kNearest);
                 g.TexParameteri(gl::kTexture2D, gl::kTextureMagFilter, gl::kNearest);
-                if (!drawingTarget && gpu.msSamples)
-                    gpu.resolve();
-                g.CopyTexSubImage2D(gl::kTexture2D, 0, 0, 0, 0, 0, sw, sh);
-                if (!drawingTarget && gpu.msSamples)
-                    g.BindFramebuffer(gl::kFramebuffer, gpu.msFbo);
+                // Only the pixels the batch covers: the shader reads the copy at its own pixel. The whole target copied
+                // for each of a masked character's parts (100 of a frame's batches, Shrek SuperSlam) took 16 ms a
+                // frame of an RTX 3070 at 7680x2160.
+                if (Rect part; batchRect(batch, matrix, part))
+                {
+                    if (!drawingTarget && gpu.msSamples)
+                        gpu.resolveColour(part.x0, part.y0, part.x1 - part.x0, part.y1 - part.y0);
+                    g.CopyTexSubImage2D(gl::kTexture2D, 0, part.x0, part.y0, part.x0, part.y0, part.x1 - part.x0, part.y1 - part.y0);
+                    if (!drawingTarget && gpu.msSamples)
+                        g.BindFramebuffer(gl::kFramebuffer, gpu.msFbo);
+                }
                 g.Uniform1i(gpu.locDateTex, 4);
                 g.ActiveTexture(gl::kTexture0);
             }

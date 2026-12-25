@@ -696,7 +696,17 @@ namespace bozo::app
             bool isFresh;
             if (rate == 0)
             {
-                isFresh = renderer.waitForFrame(seen, 1.0 / 20.0);
+                // The wait in short steps, the pad read again at each: read once a loop, its buttons were as old as the
+                // wait (most of a frame) when the game took them.
+                if (pad && !options.lockstep)
+                {
+                    const Clock::time_point until = Clock::now() + std::chrono::milliseconds(50);
+                    while (!(isFresh = renderer.waitForFrame(seen, 0.001)) && Clock::now() < until &&
+                           !thread.done.load(std::memory_order_acquire))
+                        pad->poll((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0);
+                }
+                else
+                    isFresh = renderer.waitForFrame(seen, 1.0 / 20.0);
                 if (options.lockstep)
                 {
                     if (!isFresh)
