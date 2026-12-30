@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+struct SDL_Window;
+
 namespace bozo::app
 {
     class DevicePad;
@@ -58,6 +60,9 @@ namespace bozo::app
         // PS2X_CAPTURE_SCENE=1), since a hidden or covered window's back buffer reads back black.
         bool hidden = false;
         bool captureScene = false;
+        // Called on the window's thread once the window is on screen. A launcher that ran first keeps its own window until
+        // then: a process with no window in between loses the keyboard to another program, and the game gets no keys.
+        std::function<void(SDL_Window *window)> onOpened;
     };
 
     // What the window runs and how it talks to it.

@@ -309,6 +309,8 @@ namespace bozo::app
                 video::parseAntiAliasing(aa, samples);
             renderer.setAntiAliasing(samples);
         }
+        if (options.onOpened)
+            options.onOpened(window);
         Panel panel;
         if (options.panel)
             panel.init(window, context);

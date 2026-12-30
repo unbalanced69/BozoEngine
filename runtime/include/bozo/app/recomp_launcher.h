@@ -21,6 +21,7 @@ namespace bozo::app
         Unknown,
         Xbox,
         PlayStation,
+        Nintendo, // a Switch controller (never sent by RecompLauncher)
     };
 
     struct RecompLauncher
