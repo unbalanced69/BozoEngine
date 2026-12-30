@@ -70,6 +70,9 @@ namespace bozo::app
         void drawPages(const std::function<void()> &content);
         void drawControlsTab();
         void drawVideoTab();
+        // How many players the Controls tab offers (1 to input::kPlayers; default all): a launcher sets the game's
+        // most players, so a two-player game shows Player 1 and Player 2 only.
+        void setPlayers(int players);
 
         struct Impl;
 
