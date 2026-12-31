@@ -60,6 +60,14 @@ if(MINGW)
 endif()
 add_test(NAME recomp_launcher COMMAND bozo-recomp-launcher-tests)
 
+# The sticks' dead zone and full push (bozo/app/stick_shape.h).
+add_executable(bozo-stick-shape-tests app/stick_shape_tests.cpp)
+target_include_directories(bozo-stick-shape-tests PRIVATE ${PROJECT_SOURCE_DIR}/runtime/include)
+if(MINGW)
+  target_link_options(bozo-stick-shape-tests PRIVATE -static)
+endif()
+add_test(NAME stick_shape COMMAND bozo-stick-shape-tests)
+
 # What a slow frame waited for (bozo/app/frame_waits.h): game-thread waits by kind, the PC's state over a slice.
 add_executable(bozo-frame-waits-tests app/frame_waits_tests.cpp)
 target_link_libraries(bozo-frame-waits-tests PRIVATE bozo_runtime_core)

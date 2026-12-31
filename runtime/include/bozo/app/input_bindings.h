@@ -13,6 +13,7 @@
 #pragma once
 
 #include "bozo/app/recomp_launcher.h"
+#include "bozo/app/stick_shape.h"
 #include "bozo/libs/pad.h"
 
 #include <cstdint>
@@ -73,6 +74,9 @@ namespace bozo::app::input
                           // among the connected ones (player n the nth)
         int rumble = 100;         // the gamepad's vibration, in percent of what the game asks (0: none); input.ini's
                                   // rumble (a number, or on / off), the Controls tab's slider
+        // The gamepad's sticks, in percent of their travel (stick_shape.h): nothing up to deadZone, all of it from
+        // fullPush; input.ini's stick_dead_zone and stick_full_push, the Controls tab's sliders.
+        int deadZone = 15, fullPush = 85;
     };
 
     struct MouseSettings
