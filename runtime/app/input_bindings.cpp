@@ -149,8 +149,6 @@ namespace bozo::app::input
             return false;
         }
 
-        bool isTrigger(int axis) { return axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER; }
-
         std::mutex g_mutex;
         Config g_config;
         bool g_loaded = false;
@@ -281,6 +279,16 @@ namespace bozo::app::input
                         profile.rumble = std::clamp(std::atoi(value.c_str()), 0, 100);
                     continue;
                 }
+                if (name == "stick_dead_zone")
+                {
+                    profile.deadZone = std::clamp(std::atoi(value.c_str()), 0, 50);
+                    continue;
+                }
+                if (name == "stick_full_push")
+                {
+                    profile.fullPush = std::clamp(std::atoi(value.c_str()), 60, 100);
+                    continue;
+                }
                 for (int action = 0; action < ActionCount; ++action)
                 {
                     if (name != kActionNames[action])
@@ -327,8 +335,23 @@ namespace bozo::app::input
             return std::clamp(v, -1.0f, 1.0f);
         }
 
+        // The gamepad's two sticks with the player's dead zone and full push.
+        struct Sticks
+        {
+            Stick left, right;
+        };
+
+        Sticks sticksOf(SDL_Gamepad *gamepad, const Profile &profile)
+        {
+            if (!gamepad)
+                return {};
+            const auto stick = [&](int x, int y)
+            { return shapeStick({axisValue(gamepad, x), axisValue(gamepad, y)}, profile.deadZone, profile.fullPush); };
+            return {stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY), stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY)};
+        }
+
         // How far a binding is pushed, 0..1.
-        float strength(const Binding &binding, const Devices &devices, SDL_Gamepad *gamepad)
+        float strength(const Binding &binding, const Devices &devices, SDL_Gamepad *gamepad, const Sticks &sticks)
         {
             switch (binding.source)
             {
@@ -345,10 +368,11 @@ namespace bozo::app::input
             {
                 if (!gamepad)
                     return 0.0f;
-                float value = axisValue(gamepad, binding.code);
-                // A resting stick's drift stays centred (raylib's own dead zone did this before).
-                if (!isTrigger(binding.code) && std::fabs(value) < 0.1f)
-                    value = 0.0f;
+                const float value = binding.code == SDL_GAMEPAD_AXIS_LEFTX    ? sticks.left.x
+                                    : binding.code == SDL_GAMEPAD_AXIS_LEFTY  ? sticks.left.y
+                                    : binding.code == SDL_GAMEPAD_AXIS_RIGHTX ? sticks.right.x
+                                    : binding.code == SDL_GAMEPAD_AXIS_RIGHTY ? sticks.right.y
+                                                                              : axisValue(gamepad, binding.code);
                 return std::clamp(value * static_cast<float>(binding.direction), 0.0f, 1.0f);
             }
             case Source::MouseButton:
@@ -421,7 +445,7 @@ namespace bozo::app::input
             const Profile &profile = g_config.players[player];
             file << "\n[player" << (player + 1) << "]\ngamepad = "
                  << (profile.gamepad < 0 ? std::string("auto") : std::to_string(profile.gamepad)) << "\nrumble = "
-                 << profile.rumble << "\n";
+                 << profile.rumble << "\nstick_dead_zone = " << profile.deadZone << "\nstick_full_push = " << profile.fullPush << "\n";
             for (int action = 0; action < ActionCount; ++action)
             {
                 file << kActionNames[action] << " =";
@@ -442,9 +466,10 @@ namespace bozo::app::input
         std::lock_guard<std::mutex> lock(g_mutex);
         ensureLoaded();
         const Profile &profile = g_config.players[player];
+        const Sticks sticks = sticksOf(gamepad, profile);
         for (int action = kFirstWindowAction; action < ActionCount; ++action)
             for (const Binding &binding : profile.actions[action])
-                if (strength(binding, devices, gamepad) > 0.5f)
+                if (strength(binding, devices, gamepad, sticks) > 0.5f)
                     held |= 1u << (action - kFirstWindowAction);
         return held;
     }
@@ -457,9 +482,10 @@ namespace bozo::app::input
             std::lock_guard<std::mutex> lock(g_mutex);
             ensureLoaded();
             const Profile &profile = g_config.players[player];
+            const Sticks sticks = sticksOf(gamepad, profile);
             for (int action = 0; action < ActionCount; ++action)
                 for (const Binding &binding : profile.actions[action])
-                    value[action] = std::max(value[action], strength(binding, devices, gamepad));
+                    value[action] = std::max(value[action], strength(binding, devices, gamepad, sticks));
         }
         libs::PadInputState state;
         for (int button = 0; button < 16; ++button)
