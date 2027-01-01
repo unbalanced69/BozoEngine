@@ -478,6 +478,7 @@ namespace bozo::app::input
     {
         player = std::clamp(player, 0, kPlayers - 1);
         float value[ActionCount] = {};
+        float axes[ActionCount] = {}; // what the gamepad's own sticks and triggers push; value: everything else
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             ensureLoaded();
@@ -485,21 +486,24 @@ namespace bozo::app::input
             const Sticks sticks = sticksOf(gamepad, profile);
             for (int action = 0; action < ActionCount; ++action)
                 for (const Binding &binding : profile.actions[action])
-                    value[action] = std::max(value[action], strength(binding, devices, gamepad, sticks));
+                {
+                    float &pushed = binding.source == Source::GamepadAxis ? axes[action] : value[action];
+                    pushed = std::max(pushed, strength(binding, devices, gamepad, sticks));
+                }
         }
         libs::PadInputState state;
         for (int button = 0; button < 16; ++button)
-            if (value[button] > 0.5f)
+            if (value[button] = std::max(value[button], axes[button]); value[button] > 0.5f)
                 state.buttons |= kButtonBits[button];
-        auto stick = [&value](int negative, int positive)
+        const auto stick = [&value, &axes](int left, int right, int up, int down, uint8_t &x, uint8_t &y)
         {
-            const float v = std::clamp(value[positive] - value[negative], -1.0f, 1.0f);
-            return static_cast<uint8_t>(std::lround(127.5f + v * 127.5f));
+            const Stick s = furtherStick({value[right] - value[left], value[down] - value[up]}, {axes[right] - axes[left], axes[down] - axes[up]});
+            const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(127.5f + std::clamp(v, -1.0f, 1.0f) * 127.5f)); };
+            x = byte(s.x);
+            y = byte(s.y);
         };
-        state.lx = stick(LeftStickLeft, LeftStickRight);
-        state.ly = stick(LeftStickUp, LeftStickDown);
-        state.rx = stick(RightStickLeft, RightStickRight);
-        state.ry = stick(RightStickUp, RightStickDown);
+        stick(LeftStickLeft, LeftStickRight, LeftStickUp, LeftStickDown, state.lx, state.ly);
+        stick(RightStickLeft, RightStickRight, RightStickUp, RightStickDown, state.rx, state.ry);
         // A pressed button's pressure is how far its binding is pushed: full for keys and digital buttons, the travel
         // of an analog trigger bound to it.
         for (int i = 0; i < 12; ++i)
