@@ -30,4 +30,11 @@ namespace bozo::app::input
         const float wanted = length >= to ? 1.01f : (length - from) / (to - from);
         return {std::clamp(raw.x / length * wanted, -1.0f, 1.0f), std::clamp(raw.y / length * wanted, -1.0f, 1.0f)};
     }
+
+    // Two devices on one stick (the keys or the mouse, and the gamepad's stick): the one pushed further alone, not their sum.
+    // A gamepad lying there with its stick a hair off the middle would else take that hair from a held key's full push.
+    inline Stick furtherStick(Stick a, Stick b)
+    {
+        return b.x * b.x + b.y * b.y > a.x * a.x + a.y * a.y ? b : a;
+    }
 }

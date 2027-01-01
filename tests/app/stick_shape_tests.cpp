@@ -46,6 +46,10 @@ int main()
     check(direction, "the direction kept");
     check(shapeStick({0.0f, 0.0f}, 0, 100).x == 0.0f, "the middle");
     check(std::isfinite(shapeStick({0.9f, 0.0f}, 90, 10).x), "crossed settings");
+    using bozo::app::input::furtherStick;
+    const Stick key{0.0f, -1.0f}, drift = shapeStick({0.02f, 0.05f}, 2, 85);
+    check(length(furtherStick(key, drift)) >= 1.0f && length(furtherStick(drift, key)) >= 1.0f, "a held key whole beside a drifting gamepad");
+    check(furtherStick({}, {0.5f, 0.0f}).x == 0.5f && furtherStick({0.5f, 0.0f}, {}).x == 0.5f, "either device alone");
     if (!g_failures)
         std::printf("stick shape: ok\n");
     return g_failures ? 1 : 0;
