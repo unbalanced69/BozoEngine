@@ -126,6 +126,41 @@ namespace bozo::app
             else
                 io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
         }
+        // After the SDL backend's part of a frame: its reading of the sticks, which scroll a page at a touch past a quarter of
+        // their travel, replaced by one with the players' dead zone, and never less than a menu's own.
+        void settleSticks()
+        {
+            constexpr int kMenuDeadZone = 40;
+            ImGuiContext &g = *ImGui::GetCurrentContext();
+            for (int i = g.InputEventsQueue.Size - 1; i >= 0; --i)
+                if (const ImGuiInputEvent &e = g.InputEventsQueue[i]; e.Type == ImGuiInputEventType_Key &&
+                    e.Key.Key >= ImGuiKey_GamepadLStickLeft && e.Key.Key <= ImGuiKey_GamepadRStickDown)
+                    g.InputEventsQueue.erase(&g.InputEventsQueue[i]);
+            int dead = kMenuDeadZone;
+            {
+                input::Config &config = input::config();
+                std::lock_guard<std::mutex> lock(input::configMutex());
+                dead = std::max(dead, config.players[0].deadZone);
+            }
+            std::array<float, 8> pushed{}; // left, right, up, down of the left stick, then of the right one
+            int count = 0;
+            SDL_JoystickID *ids = SDL_GetGamepads(&count);
+            for (int n = 0; n < count; ++n)
+                if (SDL_Gamepad *pad = SDL_GetGamepadFromID(ids[n]))
+                    for (int stick = 0; stick < 2; ++stick)
+                    {
+                        const auto axis = [&](int code) { return static_cast<float>(SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(code))) / 32767.0f; };
+                        const int x = stick ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX;
+                        const input::Stick s = input::shapeStick({axis(x), axis(x + 1)}, dead, 95);
+                        const std::array<float, 4> way{-s.x, s.x, -s.y, s.y};
+                        for (size_t k = 0; k < 4; ++k)
+                            pushed[static_cast<size_t>(stick) * 4 + k] = std::max(pushed[static_cast<size_t>(stick) * 4 + k], way[k]);
+                    }
+            SDL_free(ids);
+            for (int k = 0; k < 8; ++k)
+                ImGui::GetIO().AddKeyAnalogEvent(static_cast<ImGuiKey>(ImGuiKey_GamepadLStickLeft + k), pushed[static_cast<size_t>(k)] > 0.1f,
+                                                 pushed[static_cast<size_t>(k)]);
+        }
         bool bindingKeys = true; // that input: a key or the mouse (true), or a gamepad's (false), as the device shown
         // The Controls tab's device shown for the player: its gamepad, or player 1's keyboard (and mouse). Automatic:
         // the gamepad when it is connected, else the keyboard.
@@ -296,6 +331,7 @@ namespace bozo::app
         ImGui_ImplOpenGL3_NewFrame();
         m.quietGamepads();
         ImGui_ImplSDL3_NewFrame();
+        m.settleSticks();
         ImGui::NewFrame();
         if (m.settings)
             m.drawSettings();
@@ -317,6 +353,7 @@ namespace bozo::app
         ImGui_ImplOpenGL3_NewFrame();
         m.quietGamepads();
         ImGui_ImplSDL3_NewFrame();
+        m.settleSticks();
         ImGui::NewFrame();
         if (content)
             content();
@@ -1110,6 +1147,17 @@ namespace bozo::app
         {
             ImGui::SameLine();
             ImGui::TextDisabled("%s", rumbleStatus.c_str());
+        }
+        if (!pads.empty())
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            ImGui::SetNextItemWidth(180.0f * unit);
+            ImGui::SliderInt("Stick dead zone", &profile.deadZone, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("How far a stick moves before it counts. More if the character or a menu moves by itself.");
+            ImGui::SameLine(0.0f, 30.0f * unit);
+            ImGui::SetNextItemWidth(180.0f * unit);
+            ImGui::SliderInt("Full push at", &profile.fullPush, 60, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("How far counts as all the way. Less if a run drops to a walk by itself.");
         }
         const auto shortBinding = [](std::string text)
         {

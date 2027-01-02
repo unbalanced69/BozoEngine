@@ -1370,6 +1370,15 @@ Pinned, checked and headless runs (not real time) never set it: their P is the E
 Same run as above, after: 9 underruns (54 ms) over 6,700 frames against 625 (5.9 s), 3 of them in the match start's
 window, none dropped there; frames dropped 1,899 (all at boot) against 12,906.
 
+The free host's own form, for ports whose sound modules run on the EE clock: `FreeHost::Options::hostTimeClock`. Each
+frame end compares the host's time with the EE clock's and charges a lag of more than two fields (`HostClockLag`,
+`bozo/host/host_clock.h`). Every frame is measured, also one that ends inside a nested call and cannot be charged: a
+movie player's frames were skipped once, the whole movie then counted as one late frame, and the game after it ran at
+five fields a frame, its music stream full of holes, until that debt was paid. The debt is at most five fields.
+
+`PS2X_AUDIO_DEVICE_DUMP=file` writes what the sound device plays (32-bit float stereo at the device's rate, silences
+included), `PS2X_AUDIO_MUTE=1` plays it silently: together they show the gaps a player hears without a sound.
+
 ### 15.14 The mixer under libsd (`bozo/audio/`)
 
 The reference's mixer is the team's own code on the fork, so it moved here (PLAN.md section 7) instead of being
@@ -1462,6 +1471,8 @@ address + the byte played next, | 1 << 24 in the second half (989SND's 0x40, Get
 the start of the 1 KB block after the one playing (the SPU2 holds the block it plays). A driver that keeps its ring
 full by that address (Shinobido's movie sound: free = address - 0x400 - written) needs it ahead: at the play position
 itself a ring just filled reads as empty and is overwritten before it is played. Parameters, switches, addresses and core attributes the mixer does not use are answered as set (0 before).
+Core attribute 0xA (SD_CORE_SPDIF_MODE) with bits 0-1 at 1 makes core 0's input a bitstream for the optical output
+(CRI ADX's Dolby Digital in Mortal Kombat: Shaolin Monks sets 0x881): its halves are signalled but it is not mixed.
 sceSdInit leaves the mixes as the SDK's init writes them (Fighting for One Piece's LIBSD.IRX, 0x1638): VMIXL, VMIXEL,
 VMIXR and VMIXER 0xFFFFFF on both cores, MMIX 0xFF0 on core 0 and 0xFFC on core 1, so a voice a driver keys on without
 writing its own VMIX bits is heard.
