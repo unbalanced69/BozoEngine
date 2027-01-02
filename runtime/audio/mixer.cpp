@@ -171,6 +171,7 @@ namespace bozo::audio
             group = Group{};
         m_groups[1].mix = 0xFFCu;
         m_outputPosition = 0;
+        m_bitstreamInput = false;
     }
 
     void Mixer::write(uint32_t address, const uint8_t *data, uint32_t bytes)
@@ -547,6 +548,11 @@ namespace bozo::audio
         std::lock_guard<std::mutex> lock(m_mutex);
         m_memoryInput = on;
     }
+    void Mixer::setBitstreamInput(bool on)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_bitstreamInput = on;
+    }
     void Mixer::setPortStream(PortStream *stream)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -908,6 +914,8 @@ namespace bozo::audio
                                             group.input.volume[side]);
                     }
                 }
+                if (g == 0 && m_bitstreamInput)
+                    input[0] = input[1] = 0;
                 for (int index = 0; index < kVoices; ++index)
                 {
                     Voice &voice = group.voices[index];

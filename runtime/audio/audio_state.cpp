@@ -88,6 +88,8 @@ namespace bozo::audio
     {
         // A state written before the SPU2 interrupt (3b79730) has no interrupt handler.
         withOlderLayout(a, [&](bool handler) { walk(a, handler); }, [&] { m_state.spu2Handler = Callback{}; });
+        if (a.loading())
+            m_mixer.setBitstreamInput((getCoreAttr(0xAu) & 3u) == 1u); // SD_CORE_SPDIF_MODE
     }
 
     void Libsd::walk(state::Archive &a, bool handler)

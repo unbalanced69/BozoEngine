@@ -490,6 +490,46 @@ static void testPortStream()
     m.setPortStream(nullptr);
 }
 
+// A looped input of loud samples on a core, the optical output's mode set: the peak heard and the halves signalled.
+static void testBitstreamInput()
+{
+    const auto peak = [](uint32_t core, uint32_t spdifMode, long long &halves)
+    {
+        Mixer m;
+        Host host;
+        Libsd sd(m, host);
+        m.setClocked(true);
+        m.advanceTo(0u);
+        uint32_t r = 0;
+        const uint32_t none[5] = {};
+        sd.call(4u, none, 0u, r);
+        for (uint32_t i = 0; i < 4096u; i += 2u)
+            host.w16(0x80000u + i, 0x4000u);
+        for (uint32_t p : {0x0980u, 0x0A80u, 0x0981u, 0x0A81u, 0x0F80u, 0x1080u, 0x0F81u, 0x1081u}) // MVOL, BVOL
+        {
+            const uint32_t a[5] = {p, p < 0x0F00u ? 0x3FFFu : 0x7FFFu};
+            sd.call(5u, a, 0u, r);
+        }
+        const uint32_t mode[5] = {0xAu, spdifMode};
+        sd.call(11u, mode, 0u, r);
+        const uint32_t block[5] = {core, 0x10u, 0x80000u, 4096u, 0u};
+        sd.call(18u, block, 0u, r);
+        m.advanceTo(2048u * 768u);
+        std::vector<int16_t> out(4096u);
+        m.take(out.data(), 2048u);
+        halves = static_cast<long long>(m.stats().halves);
+        int most = 0;
+        for (const int16_t v : out)
+            most = std::max(most, std::abs(static_cast<int>(v)));
+        return most;
+    };
+    long long halves = 0, silentHalves = 0;
+    eq("core 0's input is heard with the optical output in PCM", peak(0u, 0x880u, halves) > 0x1000, 1);
+    eq("core 0's bitstream is not heard", peak(0u, 0x881u, silentHalves), 0);
+    eq("a bitstream's halves are signalled", silentHalves, halves);
+    eq("core 1's input is heard beside a bitstream", peak(1u, 0x881u, halves) > 0x1000, 1);
+}
+
 static void testGaussian()
 {
     // Off unless a port asks; four samples of 0x7000 at the fraction 0: 4807, 22963, 4871 and -1 (the table's 0xFF,
@@ -521,6 +561,7 @@ int main()
     testInitMixing();
     testLibsd();
     testReference();
+    testBitstreamInput();
     testGaussian();
     if (g_failures != 0)
     {

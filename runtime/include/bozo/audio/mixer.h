@@ -146,6 +146,9 @@ namespace bozo::audio
         // output position (the ring the output write-back and its IRQ follow). A driver that writes its own mix there
         // by ordinary transfers is then heard (Amplitude's softFX: the song previews). Off by default.
         void setMemoryInput(bool on);
+        // Core 0's sound data input is a bitstream for the optical output (Dolby Digital, DTS): it plays on (its halves
+        // are signalled) but is not heard, as coded data played as samples is loud noise. Off by default and at reset.
+        void setBitstreamInput(bool on);
 
         // Free-running: the audio device asks for frames stereo 16-bit samples and they are mixed then.
         // Clocked (setClocked(true)): render() only takes the samples advanceTo made from a queue (silence when it
@@ -268,6 +271,7 @@ namespace bozo::audio
         // at most one ring (about 11 ms) early or late.
         uint32_t m_outputPosition = 0;
         bool m_memoryInput = false; // setMemoryInput
+        bool m_bitstreamInput = false; // setBitstreamInput
         uint32_t m_captureFirst = 0x400u, m_captureEnd = 0x2000u; // setCaptureAreas (halfwords)
         std::function<void(int group, int half)> m_inputHalf;
         std::function<void(int group)> m_irq;

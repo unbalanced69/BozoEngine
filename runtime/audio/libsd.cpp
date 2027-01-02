@@ -26,6 +26,9 @@ namespace bozo::audio
         constexpr uint32_t kEea = 0x1D00u, kTsa = 0x1E00u, kIrqa = 0x1F00u, kSsa = 0x2040u, kLsax = 0x2140u, kNax = 0x2240u;
         // Core attributes.
         constexpr uint32_t kEffectEnable = 0x2u, kIrqEnable = 0x4u; // SD_CORE_EFFECT_ENABLE, SD_CORE_IRQ_ENABLE
+        // SD_CORE_SPDIF_MODE (either core): bits 0-1 the optical output, 0 PCM, 1 a bitstream (core 0's input), 2 off.
+        constexpr uint32_t kSpdifMode = 0xAu;
+        bool isBitstream(uint32_t spdifMode) { return (spdifMode & 3u) == 1u; }
 
         int coreOf(uint32_t entry)
         {
@@ -257,6 +260,8 @@ namespace bozo::audio
             m_mixer.setEffectEnable(coreOf(entry), value != 0u);
         if ((entry & ~1u) == kIrqEnable)
             m_mixer.setIrqEnabled(coreOf(entry), value != 0u);
+        if ((entry & ~1u) == kSpdifMode)
+            m_mixer.setBitstreamInput(isBitstream(value));
         m_state.coreAttributes[entry] = value;
     }
 
