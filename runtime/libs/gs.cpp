@@ -255,8 +255,26 @@ namespace bozo::libs
         }
 
         // The port already submits native materials. Do not dereference the obsolete packet.
-        void putDrawEnv(Libraries &, Guest &g)
+        // A port that runs the graphics transfers itself (Libraries::dmaStarted) gets libgraph's as well: qwc quadwords
+        // at `address` on channel 2 (GIF), a normal transfer, over as it is handed on.
+        void sendToGif(Libraries &l, Guest &g, uint32_t address, uint32_t qwc)
         {
+            if (!l.dmaStarted || port::nativeGraphics(&g.runtime()) || qwc == 0)
+                return;
+            IoState::Channel c;
+            c.chcr = 0x101u;
+            c.madr = (address >> 28) == 7u ? 0x80000000u | (address & 0x0FFFFFFFu) : address & 0x0FFFFFFFu;
+            c.qwc = qwc;
+            l.dmaStarted(2u, c);
+        }
+
+        // sceGsPutDrawEnv(packet): the GIF tag and the NLOOP registers after it.
+        void putDrawEnv(Libraries &l, Guest &g)
+        {
+            uint64_t tag = 0;
+            if (l.dmaStarted)
+                std::memcpy(&tag, g.in(g.arg(0), 8), 8);
+            sendToGif(l, g, g.arg(0), l.dmaStarted ? static_cast<uint32_t>(tag & 0x7FFFu) + 1u : 0u);
             g.ret(0);
         }
 
@@ -275,7 +293,15 @@ namespace bozo::libs
         // one of the reference's (boot: 86, all made inside TMB's texmResInit / texmLoadResTexture overrides).
         void execLoadImage(Libraries &l, Guest &g)
         {
-            (void)l;
+            // The port's GS gets both transfers: the six quadwords of the load packet, the last its IMAGE tag, and as many
+            // of the image as that says.
+            if (l.dmaStarted && !port::nativeGraphics(&g.runtime()))
+            {
+                uint64_t tag = 0;
+                std::memcpy(&tag, g.in(g.arg(0) + 80u, 8), 8);
+                sendToGif(l, g, g.arg(0), 6);
+                sendToGif(l, g, g.arg(1), static_cast<uint32_t>(tag & 0x7FFFu));
+            }
             g.ret(0);
         }
 

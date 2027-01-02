@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -246,10 +247,68 @@ namespace
         catch (const std::runtime_error &) { rejected = true; }
         check(rejected, "native SDK requires a data producer for unsupported channels");
     }
+    // A port that runs the graphics transfers (Libraries::dmaStarted) is given libgraph's own as channel 2 transfers.
+    void packetsHandedOn()
+    {
+        Machine m;
+        struct Sent { uint32_t channel, chcr, madr, qwc; };
+        std::vector<Sent> sent;
+        m.libs.dmaStarted = [&](uint32_t ch, const bozo::libs::IoState::Channel &c) { sent.push_back({ch, c.chcr, c.madr, c.qwc}); };
+        const uint64_t drawTag = 0x1000000000008000ull | 8u, imageTag = 0x0800000000008000ull | 0x40u;
+        std::memcpy(m.rt->memory.ram() + 0x100000, &drawTag, 8);
+        std::memcpy(m.rt->memory.ram() + 0x101000 + 80, &imageTag, 8);
+        m.call("sceGsPutDrawEnv", {0x20100000});
+        check(sent.size() == 1 && sent[0].channel == 2 && sent[0].madr == 0x100000 && sent[0].qwc == 9 && (sent[0].chcr & 0xCu) == 0,
+              "a draw environment goes on as its tag and registers");
+        m.call("sceGsExecLoadImage", {0x101000, 0x102000});
+        check(sent.size() == 3 && sent[1].madr == 0x101000 && sent[1].qwc == 6 && sent[2].madr == 0x102000 && sent[2].qwc == 0x40,
+              "an image load goes on as its packet and its image");
+    }
+
+    // A source chain on channel 4 is walked a tag at a time as the decoder asks, its registers telling how far it got.
+    void ipuChain()
+    {
+        Host host;
+        bozo::ee::Dispatcher d(host);
+        bozo::libs::Libraries l;
+        l.attach(d);
+        l.mpegOptions.ipuInput = true;
+        const uint32_t tags[8] = {0x30000002, 0x110000, 0, 0, 0x00000001, 0x120000, 0, 0}; // REF 2, REFE 1
+        std::memcpy(d.runtime().memory.ram() + 0x100000, tags, sizeof tags);
+        const auto load = [&](uint32_t a) { uint32_t pending = 0; return static_cast<uint32_t>(bozo::libs::ioLoad(l, a, 4, pending, 0)); };
+        bozo::libs::ioStore(l, 0x1000b430, 4, 0x100000, 0);
+        bozo::libs::ioStore(l, 0x1000b400, 4, 0x105, 0);
+        check(l.mpeg.es.empty(), "a chain gives nothing before the decoder asks");
+        check(bozo::libs::ioIpuPull(l) && l.mpeg.es.size() == 0x20, "the first block taken");
+        check(load(0x1000b410) == 0x110020 && load(0x1000b420) == 0 && load(0x1000b430) == 0x100010, "the registers after it");
+        check(bozo::libs::ioIpuPull(l) && l.mpeg.es.size() == 0x30, "the last block taken");
+        check(!l.io.channels[4].running && !bozo::libs::ioIpuPull(l), "the chain over at its REFE");
+        bozo::libs::ioStore(l, 0x10002000, 4, 0, 0); // BCLR
+        bool rejected = false;
+        try { bozo::libs::ioStore(l, 0x10002000, 4, 0x10000000, 0); }
+        catch (const std::runtime_error &) { rejected = true; }
+        check(rejected, "an IPU decode command is refused");
+    }
+
+    // scePadRead leaves the data in both halves of the buffer given to scePadPortOpen as well.
+    void padDmaBuffer()
+    {
+        Machine m;
+        m.call("scePadInit", {0});
+        m.call("scePadPortOpen", {0, 0, 0x105000});
+        m.call("scePadRead", {0, 0, 0x106000});
+        const uint8_t *ram = m.rt->memory.ram();
+        check(ram[0x106001] != 0, "a controller read");
+        check(std::memcmp(ram + 0x105000, ram + 0x106000, 4) == 0 && std::memcmp(ram + 0x105080, ram + 0x106000, 4) == 0,
+              "the DMA buffer's halves hold the same data");
+    }
 }
 int main()
 {
     sdkBoundary();
+    packetsHandedOn();
+    ipuChain();
+    padDmaBuffer();
     completionBoundary();
     nativeJobs();
     std::printf("native graphics boundary: %d failures\n", failures);

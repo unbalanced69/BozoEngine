@@ -410,6 +410,13 @@ namespace bozo::libs
                 }
             }
             g.write(g.arg(2), d, bytes);
+            // PADMAN leaves the same data in the buffer given to scePadPortOpen, at the start of its two 128-byte halves
+            // (written in turn; libpad copies the newer). Mortal Kombat: Shaolin Monks takes its buttons from there.
+            if (pt->open && pt->dmaBuffer != 0)
+            {
+                g.write(pt->dmaBuffer, d, bytes);
+                g.write(pt->dmaBuffer + 128u, d, bytes);
+            }
             g.ret(1);
         }
 

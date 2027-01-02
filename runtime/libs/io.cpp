@@ -6,6 +6,8 @@
 #include "bozo/libs/libraries.h"
 #include "bozo/port.h"
 #include <stdexcept>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace bozo::libs
@@ -112,8 +114,13 @@ namespace bozo::libs
         // MpegOptions::ipuInput: a normal transfer to the IPU, its QWC quadwords from MADR, is the decoder's video.
         void ipuInput(Libraries &l, const IoState::Channel &c)
         {
+            static const bool log = [] { const char *e = std::getenv("BOZO_MPEG_LOG"); return e && *e == '1'; }();
+            if (log)
+                std::fprintf(stderr, "[mpeg] channel 4 starts: CHCR %08x MADR %08x QWC %x TADR %08x\n", c.chcr, c.madr, c.qwc, c.tadr);
+            if ((c.chcr & 0xCu) == 4u)
+                return; // a source chain: the decoder takes its blocks as it needs them (mpegIpuPull)
             if (!l.dispatcher() || (c.chcr & 0xCu) != 0 || c.qwc == 0)
-                throw std::runtime_error("IPU input: only normal transfers from memory are taken");
+                throw std::runtime_error("IPU input: only normal transfers and source chains from memory are taken");
             const uint8_t *p = l.dispatcher()->runtime().memory.hostPointer(c.madr, c.qwc * 16u);
             if (!p)
                 throw std::runtime_error("IPU input outside memory");
@@ -135,6 +142,53 @@ namespace bozo::libs
             l.dispatcher()->kernel().irq(true, ch);
         }
 
+    }
+
+    // MpegOptions::ipuInput, a source chain on channel 4: its next block to the decoder, the registers left as the
+    // hardware leaves them after it (a game that stops the channel reads from MADR how far it got). False: the channel
+    // is not running a chain, or it ended.
+    bool ioIpuPull(Libraries &l)
+    {
+        IoState::Channel &c = l.io.channels[kIpuTo];
+        if (!l.dispatcher() || !c.running || (c.chcr & 0xCu) != 4u)
+            return false;
+        auto &memory = l.dispatcher()->runtime().memory;
+        const auto lastTag = [&c] { const uint32_t id = (c.chcr >> 28) & 7u; return id == 0u || id == 7u; }; // REFE, END
+        for (uint32_t tags = 0; c.qwc == 0; ++tags)
+        {
+            const uint8_t *p = memory.hostPointer(c.tadr & 0x7FFFFFF0u, 16);
+            if (!p || tags > 4096u)
+                throw std::runtime_error("IPU input: a chain tag outside memory, or a chain of empty tags");
+            uint32_t tag, address;
+            std::memcpy(&tag, p, 4);
+            std::memcpy(&address, p + 4, 4);
+            address &= 0x7FFFFFF0u;
+            c.chcr = (c.chcr & 0xFFFFu) | (tag & 0xFFFF0000u);
+            c.qwc = tag & 0xFFFFu;
+            switch ((tag >> 28) & 7u)
+            {
+            case 0: case 3: case 4: c.madr = address; c.tadr += 16u; break;                  // REFE, REF, REFS
+            case 1: c.madr = c.tadr + 16u; c.tadr = c.madr + c.qwc * 16u; break;             // CNT
+            case 2: c.madr = c.tadr + 16u; c.tadr = address; break;                          // NEXT
+            case 7: c.madr = c.tadr + 16u; break;                                            // END
+            default: throw std::runtime_error("IPU input: a CALL or RET tag in the chain");
+            }
+            if (c.qwc == 0 && lastTag())
+            {
+                complete(l, kIpuTo);
+                return false;
+            }
+        }
+        const uint32_t bytes = c.qwc * 16u;
+        const uint8_t *data = memory.hostPointer(c.madr, bytes);
+        if (!data)
+            throw std::runtime_error("IPU input outside memory");
+        mpegIpuInput(l, data, bytes);
+        c.madr += bytes;
+        c.qwc = 0;
+        if (lastTag())
+            complete(l, kIpuTo);
+        return true;
     }
 
     void hardTimerCompare(Libraries &l, const std::array<uint32_t, 3> &args, uint64_t due)
@@ -175,7 +229,7 @@ namespace bozo::libs
         if (a == 0x12001010u || a == 0x12001080u) // IMR, SIGLBLID: no device behind them, nothing raises INTC 0
             return store && (size == 8 || size == 4);
         if (a >= 0x10002000u && a <= 0x10002030u && (a & 0xFu) == 0) // IPU_CMD, IPU_CTRL, IPU_BP, IPU_TOP: an idle decoder
-            return size == 4 && (!store || a == 0x10002010u);
+            return size == 4 && (!store || a == 0x10002010u || a == 0x10002000u);
         if (a == 0x10003020u || a == 0x10003800u || a == 0x10003C00u) // GIF_STAT, VIF0_STAT, VIF1_STAT: idle
             return !store && size == 4;
         if (a == 0x10003010u || a == 0x10003820u || a == 0x10003C20u) // GIF_MODE, VIF0_ERR, VIF1_ERR: no path, no error
@@ -231,8 +285,12 @@ namespace bozo::libs
         else if (const int ch = channelOf(a, reg); ch >= 0)
         {
             // CHCR reads back (STR clear once the transfer completed); MADR, QWC and TADR read 0, as the reference
-            // answers them (TMB reads channel 4's MADR, always 0 in the logs, also before any transfer).
-            v = reg == 0 ? io.channels[static_cast<uint32_t>(ch)].chcr : 0;
+            // answers them (TMB reads channel 4's MADR, always 0 in the logs, also before any transfer). A source chain
+            // the decoder pulls from is really walked, so its registers tell how far it got: a game that stops the
+            // channel saves them and starts it again from there.
+            const IoState::Channel &c = io.channels[static_cast<uint32_t>(ch)];
+            const bool walked = ch == static_cast<int>(kIpuTo) && l.mpegOptions.ipuInput && (c.chcr & 0xCu) == 4u;
+            v = reg == 0 ? c.chcr : !walked ? 0u : reg == 1 ? c.madr : reg == 2 ? c.qwc : c.tadr;
         }
         else if (a == 0x1000E000u)
             v = io.ctrl;
@@ -263,6 +321,13 @@ namespace bozo::libs
                 l.fifoWritten(fifo, value, valueHigh);
             return;
         }
+        if (a == 0x10002000u)
+        {
+            // IPU_CMD: BCLR (code 0) empties an input FIFO that holds nothing. Any other asks for a decode with no answer.
+            if (static_cast<uint32_t>(value) >> 28)
+                throw std::runtime_error("IPU_CMD: only BCLR is answered");
+            return;
+        }
         if (a == 0x10003830u || a == 0x10003C30u)
         {
             io.vifMark[a == 0x10003C30u ? 1 : 0] = static_cast<uint32_t>(value) & 0xFFFFu;
@@ -278,7 +343,9 @@ namespace bozo::libs
         uint32_t reg = 0;
         // Channel 4 (to the IPU) completes as the reference completed it: at the game's first store after libmpeg's
         // decoder took the transfer (asked for more data), before the store's own effect (libraries.md section 11).
-        if (io.channels[kIpuTo].running && io.ipuDemand && !io.hostAccess)
+        // A source chain the decoder pulls from (MpegOptions::ipuInput) completes at its last block instead.
+        if (io.channels[kIpuTo].running && io.ipuDemand && !io.hostAccess &&
+            !(l.mpegOptions.ipuInput && (io.channels[kIpuTo].chcr & 0xCu) == 4u))
             complete(l, kIpuTo);
         if (a == 0x12001000u)
         {
@@ -442,6 +509,12 @@ namespace bozo::libs
             }
         }
 
+        // libdma's address for a channel register: the scratchpad (0x7000xxxx) as SPR | offset.
+        uint32_t dmaAddress(uint32_t address)
+        {
+            return (address >> 28) == 7u ? 0x80000000u | (address & 0x0FFFFFFFu) : address;
+        }
+
         template <uint32_t Mode>
         void submitDma(Libraries &l, Guest &g)
         {
@@ -473,6 +546,16 @@ namespace bozo::libs
             c.chcr = (c.chcr & ~0xcu) | Mode;
             if (ch == 0 && (Mode & 0xcu) == 4u)
                 l.vu0.kick(Mode, g.arg(1)); // select a native program image by its known source, no chain read
+            if (ch < 3u && l.dmaStarted)
+            {
+                // A port that runs the graphics transfers is told of this one as of a store to CHCR: the registers as
+                // libdma leaves them (sceDmaSend: TADR, no QWC; sceDmaSendN: MADR and QWC).
+                if ((Mode & 0xcu) == 4u)
+                    c.tadr = dmaAddress(g.arg(1)), c.qwc = 0;
+                else
+                    c.madr = dmaAddress(g.arg(1)), c.qwc = g.arg(2) & 0xFFFFu;
+                l.dmaStarted(ch, c);
+            }
             if (ch == kIpuTo)
             {
                 // Native libmpeg supplies the stream to FFmpeg. Keep only its outstanding

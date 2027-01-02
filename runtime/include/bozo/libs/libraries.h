@@ -366,6 +366,8 @@ namespace bozo::libs
     void mpegResume(Libraries &l, Guest &g, const Resume &r);
     // MpegOptions::ipuInput: the bytes of a transfer started on channel 4 go to the decoder (io.cpp calls it).
     void mpegIpuInput(Libraries &l, const uint8_t *data, size_t bytes);
+    // The next block of the source chain running on channel 4, to the decoder (io.cpp; mpeg.cpp calls it for data).
+    bool ioIpuPull(Libraries &l);
     void timerResume(Libraries &l, Guest &g, const Resume &r);
     void timerDeadline(Libraries &l, const std::array<uint32_t, 3> &args, uint64_t due);
     void delayDeadline(Libraries &l, const std::array<uint32_t, 3> &args, uint64_t due);
