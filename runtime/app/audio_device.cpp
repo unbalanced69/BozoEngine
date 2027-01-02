@@ -38,6 +38,8 @@ namespace bozo::app
         std::chrono::steady_clock::time_point nextStats = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         uint64_t lastUnderruns = 0, lastDropped = 0;
         uint64_t seenUnderruns = 0; // as of the last push
+        std::FILE *dump = nullptr;  // PS2X_AUDIO_DEVICE_DUMP
+        bool mute = false;
     };
 
     namespace
@@ -51,6 +53,18 @@ namespace bozo::app
                 s->underruns.fetch_add(1, std::memory_order_relaxed);
                 s->missing.fetch_add(static_cast<uint64_t>(additional / kFrameBytes), std::memory_order_relaxed);
             }
+        }
+    }
+
+    namespace
+    {
+        // PS2X_AUDIO_DEVICE_DUMP: what the device plays, gaps included, as raw samples in the device's format.
+        void SDLCALL played(void *user, const SDL_AudioSpec *, float *samples, int bytes)
+        {
+            auto *s = static_cast<AudioDevice::State *>(user);
+            std::fwrite(samples, 1, static_cast<size_t>(bytes), s->dump);
+            if (s->mute)
+                std::fill_n(samples, static_cast<size_t>(bytes) / sizeof(float), 0.0f);
         }
     }
 
@@ -80,7 +94,14 @@ namespace bozo::app
             return false;
         }
         // PS2X_AUDIO_MUTE=1: played silently (the timing checked on the real device without a sound).
-        if (const char *mute = std::getenv("PS2X_AUDIO_MUTE"); mute && *mute == '1')
+        const char *mute = std::getenv("PS2X_AUDIO_MUTE");
+        m_state->mute = mute && *mute == '1';
+        // PS2X_AUDIO_DEVICE_DUMP=file: the device's sound as it plays (32-bit float), muted after it is written.
+        if (const char *file = std::getenv("PS2X_AUDIO_DEVICE_DUMP"); file && *file)
+            m_state->dump = std::fopen(file, "wb");
+        if (m_state->dump)
+            SDL_SetAudioPostmixCallback(SDL_GetAudioStreamDevice(m_state->stream), played, m_state.get());
+        else if (m_state->mute)
             SDL_SetAudioStreamGain(m_state->stream, 0.0f);
         SDL_AudioSpec device{};
         int deviceFrames = 0;
@@ -104,6 +125,9 @@ namespace bozo::app
         }
         m_state->stream = nullptr;
         m_state->started = false;
+        if (m_state->dump)
+            std::fclose(m_state->dump);
+        m_state->dump = nullptr;
     }
 
     void AudioDevice::push(const int16_t *frames, size_t count)

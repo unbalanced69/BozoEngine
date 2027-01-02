@@ -241,6 +241,14 @@ add_test(NAME function_discovery_runs COMMAND bozo-discovery-tests "${discovery_
 add_test(NAME strict_irx_generation COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/native/test_irx.py)
 add_test(NAME symbol_maps COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/native/test_symbol_map.py
   $<TARGET_FILE:bozo-externals> $<TARGET_FILE:bozo-recomp> ${CMAKE_CURRENT_SOURCE_DIR}/../tools/symbolmap/bozo_symbolmap.py)
+# The EE clock's lag behind the host's time (FreeHost::Options::hostTimeClock).
+add_executable(bozo-host-clock-tests runtime/host_clock_tests.cpp)
+target_link_libraries(bozo-host-clock-tests PRIVATE bozo_host)
+if(MINGW)
+  target_link_options(bozo-host-clock-tests PRIVATE -static)
+endif()
+add_test(NAME host_clock COMMAND bozo-host-clock-tests)
+set_tests_properties(host_clock PROPERTIES TIMEOUT 10)
 add_executable(bozo-symbol-map-host-tests native/symbol_map_host_tests.cpp)
 target_link_libraries(bozo-symbol-map-host-tests PRIVATE bozo_host)
 if(MINGW)

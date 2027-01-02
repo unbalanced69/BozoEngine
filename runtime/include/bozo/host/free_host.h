@@ -7,6 +7,7 @@
 #pragma once
 
 #include "bozo/ee/dispatcher.h"
+#include "bozo/host/host_clock.h"
 #include "bozo/libs/libraries.h"
 #include "bozo/port.h"
 #include "bozo/reference.h"
@@ -181,7 +182,7 @@ namespace bozo::host
         std::atomic<double> hostTimeScale_{1.0};
         uint64_t lastFrameCycle_ = 0;
         int64_t lastHostClockNs_ = 0; // hostTimeClock: the previous frame end, host time
-        double hostClockLag_ = 0;     // hostTimeClock: the EE clock's lag behind it, EE cycles
+        HostClockLag hostClockLag_;   // hostTimeClock: the EE clock's lag behind it
         uint64_t lastStallAdvance_ = 0; // advanceLibrariesWhileStalled: the EE cycle of the last advance
         void endFrame(R5900Context *ctx);
         void frameSound(uint64_t &hash, uint32_t &count);

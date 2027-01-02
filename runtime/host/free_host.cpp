@@ -687,25 +687,20 @@ namespace bozo::host
         const uint64_t frame = stats_.frames;
         if (ctx && d_->currentDepth() == 0 && opt_.framePeriodCycles && d_->now(ctx)-lastFrameCycle_ < opt_.framePeriodCycles)
             port::accountCycles(&d_->runtime(),ctx,opt_.framePeriodCycles-(d_->now(ctx)-lastFrameCycle_));
-        if (opt_.hostTimeClock && opt_.realTime && !opt_.lockstep && ctx && d_->currentDepth() == 0)
+        if (opt_.hostTimeClock && opt_.realTime && !opt_.lockstep && ctx)
         {
             // The EE clock's lag behind the host's time, over frames: a frame's own share is not charged (a game that
             // draws every other frame takes 24 ms then 1 ms and keeps its pace over the pair; charging the 24 ms broke
-            // that cadence). Only a lag beyond two fields is charged, all but one field of it, at most four fields at a
-            // time: a sustained slowdown or a long stall. An EE clock ahead (fast forward) counts at most two fields.
+            // that cadence), only a sustained slowdown or a long stall. See HostClockLag.
             const int64_t nowNs = steadyNs();
-            const double field = static_cast<double>(d_->kernel().field());
             if (lastHostClockNs_ != 0 && nowNs > lastHostClockNs_)
             {
                 const double host = static_cast<double>(nowNs - lastHostClockNs_) * 1e-9 * static_cast<double>(port::kEeClockHz) *
                                     hostTimeScale_.load(std::memory_order_relaxed);
-                hostClockLag_ = std::max(hostClockLag_ + host - static_cast<double>(d_->now(ctx) - lastFrameCycle_), -2.0 * field);
-                if (hostClockLag_ > 2.0 * field)
-                {
-                    const double charge = std::min(hostClockLag_ - field, 4.0 * field);
+                const double charge = hostClockLag_.frame(host, static_cast<double>(d_->now(ctx) - lastFrameCycle_),
+                                                          static_cast<double>(d_->kernel().field()), d_->currentDepth() == 0);
+                if (charge > 0.0)
                     port::accountCycles(&d_->runtime(), ctx, static_cast<uint64_t>(charge));
-                    hostClockLag_ -= charge;
-                }
             }
             lastHostClockNs_ = nowNs;
         }
