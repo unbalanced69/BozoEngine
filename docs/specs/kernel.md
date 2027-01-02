@@ -29,7 +29,7 @@ observer before its consequences, which are one depth deeper; `bozo-run` checks 
 **Threads.** Thread 1 is the main thread, running at boot with priority 0, its context: pc the ELF entry, sp
 0x1FFFFF0, vf0.w, Q and R 1.0, COP0 Status 0x10001 (the first CTX). `CreateThread` reads an `ee_thread_t` (func at
 +4, stack +8, stack size +12, gp +16, initial priority +20, attr +28, option +32); ids count up from 2 and are never
-reused. `StartThread` gives the thread a fresh context: a0 the argument, gp, sp = stack + size, pc the entry, ra 0,
+reused. `InitThread`, and `InitSys` which calls it, give their caller priority 1, as libkernel's own do. `StartThread` gives the thread a fresh context: a0 the argument, gp, sp = stack + size, pc the entry, ra 0,
 vf0.w and Q 1.0 (R 0), Status 0x10001. A thread whose entry returns (to pc 0) ends: the dispatcher makes `exit`
 (origin dispatcher). `TerminateThread` returns 0, or -413 (KE_DORMANT) for a thread that has ended (boot #1394773);
 `DeleteThread` returns 0. A thread or handler frame these calls take away (`ExitDeleteThread`, `DeleteThread`,

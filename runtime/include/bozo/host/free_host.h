@@ -7,6 +7,7 @@
 #pragma once
 
 #include "bozo/ee/dispatcher.h"
+#include "bozo/host/host_clock.h"
 #include "bozo/libs/libraries.h"
 #include "bozo/port.h"
 #include "bozo/reference.h"
@@ -58,12 +59,16 @@ namespace bozo::host
         // at frame ends). With CompiledLibraries::setAwaitEeAnswers, an IOP that stopped for the EE's answer goes on
         // within the frame rather than at its end (Kung Fu Fighting: eight a field).
         uint32_t advanceLibrariesPerField = 0;
-        // Real time only: when the EE clock lags the host's time by more than two fields over the frames, a frame end
-        // charges the lag but one field (at most four fields). The libraries' engine runs on the EE clock, so a game running below
+        // Real time only: when the EE clock lags the host's time over the frames (host_clock.h), a frame end charges
+        // the lag. The libraries' engine runs on the EE clock, so a game running below
         // its rate (a heavy scene at 54 frames a second) otherwise made sound for only that share of real time: the
         // output queue drained and crackled. With it, the sound keeps real time whatever the frame rate, as a console's
         // sound processor does. Off: the EE clock advances only by the game's own work and waits.
         bool hostTimeClock = false;
+        // The lag is charged also at a frame end inside a nested call: for a game whose frames end in its vblank handler
+        // (Bully). Never charged there, a scene at 30 frames a second made half its sound. Off: only at a thread's own
+        // level, as a movie player that ends frames from a callback expects its clock left alone.
+        bool hostTimeClockNested = false;
         // Optional native game-frame duration. Ports with host-paced frames can charge their logical
         // clock here instead of running a console timer/device loop. Zero keeps explicit port accounting.
         uint64_t framePeriodCycles = 0;
@@ -181,7 +186,7 @@ namespace bozo::host
         std::atomic<double> hostTimeScale_{1.0};
         uint64_t lastFrameCycle_ = 0;
         int64_t lastHostClockNs_ = 0; // hostTimeClock: the previous frame end, host time
-        double hostClockLag_ = 0;     // hostTimeClock: the EE clock's lag behind it, EE cycles
+        HostClockLag hostClockLag_;   // hostTimeClock: the EE clock's lag behind it
         uint64_t lastStallAdvance_ = 0; // advanceLibrariesWhileStalled: the EE cycle of the last advance
         void endFrame(R5900Context *ctx);
         void frameSound(uint64_t &hash, uint32_t &count);

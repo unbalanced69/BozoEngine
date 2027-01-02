@@ -195,6 +195,17 @@ class Matcher(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CreateThread", result.stderr + result.stdout)
 
+    def test_a_reviewed_name_moves_a_layout_match_only(self):
+        # shortCallee is named through its caller, a guess; CreateThread by its whole code, a proof.
+        reviewed = self.root / "reviewed.txt"
+        reviewed.write_text(f"shortCallee 0x{self.at['twoPlaces']:x}  # read by hand\n")
+        result, names = self.match("--reviewed", str(reviewed))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(names.get("shortCallee"), self.at["twoPlaces"])
+        reviewed.write_text(f"CreateThread 0x{self.at['twoPlaces']:x}\n")
+        result, _ = self.match("--reviewed", str(reviewed))
+        self.assertNotEqual(result.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

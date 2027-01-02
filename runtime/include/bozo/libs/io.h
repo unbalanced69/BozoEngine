@@ -57,6 +57,12 @@ namespace bozo::libs
         // VIF0_MARK, VIF1_MARK: as the game stored them, or as a port's VIF model set them executing a MARK VIFcode (NGL's
         // VIF1 interrupt handler reads VIF1_MARK to know which interrupt it is: Shrek SuperSlam 0x332350).
         std::array<uint32_t, 2> vifMark{};
+        // VIF0_ERR, VIF1_ERR and GIF_MODE, as stored (RenderWare's PS2 driver reads VIF0_ERR to set bits in both ERRs).
+        std::array<uint32_t, 2> vifErr{};
+        uint32_t gifMode = 0;
+        // What a port's VIF and GIF model holds back, for GIF_STAT: PATH3 masked by VIF1 (M3P) and PATH3 data waiting for
+        // it in the GIF FIFO (FQC). A driver that streams textures over PATH3 beside VIF1's geometry waits for both.
+        bool path3Masked = false, path3Held = false;
         // libmpeg's decoder asked the game for more data (it queued the game's nodata callback) since channel 4 was
         // last started: the IPU has taken that transfer, which completes at the game's next store.
         bool ipuDemand = false;

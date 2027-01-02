@@ -575,6 +575,13 @@ namespace bozo
         }
         case Op::VISWR: // viswr.dest vi[it], (vi[is]): the integer (zero-extended) into each selected field
             return std::format("{{ const Vu0Vector v = bozo::vu0::broadcast({} & 0xFFFFu); bozo::vu0::sq(rt, v, {}, {}); }}", viReg(ft), viReg(fs), dest);
+        case Op::VRINIT: return std::format("bozo::vu0::randomInit(ctx, BZ_VF({}).u[{}]);", fs, i.vfsf());
+        case Op::VRXOR: return std::format("bozo::vu0::randomInit(ctx, ctx->vu0_r ^ BZ_VF({}).u[{}]);", fs, i.vfsf());
+        case Op::VRNEXT: // steps R even when it writes vf0
+            return std::format("bozo::vu0::randomNext(ctx);{}",
+                               ft == 0 ? std::string() : std::format(" bozo::vu0::move(BZ_VF({}), bozo::vu0::random(ctx), {});", ft, dest));
+        case Op::VRGET:
+            return ft == 0 ? "" : std::format("bozo::vu0::move(BZ_VF({}), bozo::vu0::random(ctx), {});", ft, dest);
         case Op::VCALLMS:
             return std::format("ctx->pc = {}; bozo_vu0_callms(rdram, ctx, rt, {});", hex(i.addr), hex(((i.word >> 6) & 0x7FFFu) * 8u));
         case Op::VCALLMSR:

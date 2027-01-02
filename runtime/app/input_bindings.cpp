@@ -7,6 +7,7 @@
 #include "bozo/app/input_bindings.h"
 
 #include "bozo/app/app.h"
+#include "bozo/app/mouse_stick.h"
 
 #include <SDL3/SDL.h>
 
@@ -149,7 +150,6 @@ namespace bozo::app::input
             return false;
         }
 
-        bool isTrigger(int axis) { return axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER; }
 
         std::mutex g_mutex;
         Config g_config;
@@ -158,6 +158,58 @@ namespace bozo::app::input
         Binding key(int code) { return {Source::Key, code, 1}; }
         Binding pad(int code) { return {Source::GamepadButton, code, 1}; }
         Binding axis(int code, int direction) { return {Source::GamepadAxis, code, direction}; }
+
+        std::string trim(const std::string &text)
+        {
+            const size_t first = text.find_first_not_of(" \t\r");
+            if (first == std::string::npos)
+                return {};
+            return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+        }
+
+        // The locked mouse as player 1's right stick, its middle button as R3 (no other mouse button there).
+        void bindMouseStick(Profile &p)
+        {
+            p.actions[RightStickLeft].push_back({Source::MouseMove, 0, -1});
+            p.actions[RightStickRight].push_back({Source::MouseMove, 0, 1});
+            p.actions[RightStickUp].push_back({Source::MouseMove, 1, -1});
+            p.actions[RightStickDown].push_back({Source::MouseMove, 1, 1});
+            const Binding middle{Source::MouseButton, SDL_BUTTON_MIDDLE, 1};
+            for (const std::vector<Binding> &list : p.actions)
+                if (std::find(list.begin(), list.end(), middle) != list.end())
+                    return;
+            p.actions[R3].push_back(middle);
+        }
+
+        // (lockMouse, for load too)
+        void lockMouseIn(Config &config, bool on)
+        {
+            config.mouse.capture = on;
+            if (!on)
+                return;
+            Profile &p = config.players[0];
+            for (int action = RightStickLeft; action <= RightStickDown; ++action)
+                for (const Binding &binding : p.actions[action])
+                    if (binding.source == Source::MouseMove)
+                        return;
+            bindMouseStick(p);
+        }
+
+        // "key:SPACE, mouse:LEFT" added to an action's bindings; where: the text's source, for the log.
+        void addBindings(std::vector<Binding> &bindings, const std::string &value, const std::string &where, const std::string &name)
+        {
+            std::stringstream list(value);
+            std::string item;
+            while (std::getline(list, item, ','))
+            {
+                Binding binding;
+                item = trim(item);
+                if (!item.empty() && parseBinding(item, binding))
+                    bindings.push_back(binding);
+                else if (!item.empty())
+                    std::fprintf(stderr, "[input] %s: unknown binding '%s' for %s\n", where.c_str(), item.c_str(), name.c_str());
+            }
+        }
 
         void defaults(Config &config)
         {
@@ -205,18 +257,16 @@ namespace bozo::app::input
                 {RightStickUp, {SDL_SCANCODE_I, 0}}, {RightStickDown, {SDL_SCANCODE_K, 0}},
                 {RightStickLeft, {SDL_SCANCODE_J, 0}}, {RightStickRight, {SDL_SCANCODE_L, 0}},
                 {FastForward, {SDL_SCANCODE_GRAVE, 0}}};
+            config.mouse.capture = identity().lockMouse;
+            for (const auto &[name, list] : identity().keyboard)
+                for (int action = 0; action < ActionCount; ++action)
+                    if (name == kActionNames[action])
+                        addBindings(p1.actions[action], list, "the default keys", name);
             for (const auto &entry : kKeyboard)
                 for (int code : entry.keys)
-                    if (code)
+                    if (identity().keyboard.empty() && code && !(code == SDL_SCANCODE_ESCAPE && identity().escapeQuits))
                         p1.actions[entry.action].push_back(key(code));
-        }
-
-        std::string trim(const std::string &text)
-        {
-            const size_t first = text.find_first_not_of(" \t\r");
-            if (first == std::string::npos)
-                return {};
-            return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+            bindMouseStick(p1);
         }
 
         void load()
@@ -227,7 +277,7 @@ namespace bozo::app::input
                 return;
             std::string line;
             int player = -1;
-            bool mouse = false;
+            bool mouse = false, mouseStick = false;
             bool cleared[kPlayers][ActionCount] = {};
             bool seen[kPlayers] = {};
             while (std::getline(file, line))
@@ -261,6 +311,8 @@ namespace bozo::app::input
                         g_config.mouse.invertY = value == "true" || value == "1";
                     else if (name == "capture")
                         g_config.mouse.capture = value == "true" || value == "1";
+                    else if (name == "right_stick")
+                        mouseStick = true;
                     continue;
                 }
                 if (player < 0)
@@ -281,6 +333,16 @@ namespace bozo::app::input
                         profile.rumble = std::clamp(std::atoi(value.c_str()), 0, 100);
                     continue;
                 }
+                if (name == "stick_dead_zone")
+                {
+                    profile.deadZone = std::clamp(std::atoi(value.c_str()), 0, 50);
+                    continue;
+                }
+                if (name == "stick_full_push")
+                {
+                    profile.fullPush = std::clamp(std::atoi(value.c_str()), 60, 100);
+                    continue;
+                }
                 for (int action = 0; action < ActionCount; ++action)
                 {
                     if (name != kActionNames[action])
@@ -291,19 +353,12 @@ namespace bozo::app::input
                         profile.actions[action].clear();
                         cleared[player][action] = true;
                     }
-                    std::stringstream list(value);
-                    std::string item;
-                    while (std::getline(list, item, ','))
-                    {
-                        Binding binding;
-                        item = trim(item);
-                        if (!item.empty() && parseBinding(item, binding))
-                            profile.actions[action].push_back(binding);
-                        else if (!item.empty())
-                            std::fprintf(stderr, "[input] %s: unknown binding '%s' for %s\n", configPath().c_str(), item.c_str(), name.c_str());
-                    }
+                    addBindings(profile.actions[action], value, configPath(), name);
                 }
             }
+            // A file from before the locked mouse was the right stick (no right_stick line): locked, it moved nothing.
+            if (g_config.mouse.capture && !mouseStick)
+                lockMouseIn(g_config, true);
             for (int p = 2; p < kPlayers; ++p)
                 if (!seen[p])
                 {
@@ -327,8 +382,23 @@ namespace bozo::app::input
             return std::clamp(v, -1.0f, 1.0f);
         }
 
+        // The gamepad's two sticks with the player's dead zone and full push.
+        struct Sticks
+        {
+            Stick left, right;
+        };
+
+        Sticks sticksOf(SDL_Gamepad *gamepad, const Profile &profile)
+        {
+            if (!gamepad)
+                return {};
+            const auto stick = [&](int x, int y)
+            { return shapeStick({axisValue(gamepad, x), axisValue(gamepad, y)}, profile.deadZone, profile.fullPush); };
+            return {stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY), stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY)};
+        }
+
         // How far a binding is pushed, 0..1.
-        float strength(const Binding &binding, const Devices &devices, SDL_Gamepad *gamepad)
+        float strength(const Binding &binding, const Devices &devices, SDL_Gamepad *gamepad, const Sticks &sticks)
         {
             switch (binding.source)
             {
@@ -345,10 +415,11 @@ namespace bozo::app::input
             {
                 if (!gamepad)
                     return 0.0f;
-                float value = axisValue(gamepad, binding.code);
-                // A resting stick's drift stays centred (raylib's own dead zone did this before).
-                if (!isTrigger(binding.code) && std::fabs(value) < 0.1f)
-                    value = 0.0f;
+                const float value = binding.code == SDL_GAMEPAD_AXIS_LEFTX    ? sticks.left.x
+                                    : binding.code == SDL_GAMEPAD_AXIS_LEFTY  ? sticks.left.y
+                                    : binding.code == SDL_GAMEPAD_AXIS_RIGHTX ? sticks.right.x
+                                    : binding.code == SDL_GAMEPAD_AXIS_RIGHTY ? sticks.right.y
+                                                                              : axisValue(gamepad, binding.code);
                 return std::clamp(value * static_cast<float>(binding.direction), 0.0f, 1.0f);
             }
             case Source::MouseButton:
@@ -397,6 +468,37 @@ namespace bozo::app::input
         defaults(g_config);
     }
 
+    void resetKeyboard()
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        ensureLoaded();
+        Config fresh;
+        defaults(fresh);
+        const auto ofPad = [](const Binding &b) { return b.source == Source::GamepadButton || b.source == Source::GamepadAxis; };
+        for (int action = 0; action < ActionCount; ++action)
+        {
+            std::vector<Binding> &list = g_config.players[0].actions[action];
+            list.erase(std::remove_if(list.begin(), list.end(), [&](const Binding &b) { return !ofPad(b); }), list.end());
+            for (const Binding &b : fresh.players[0].actions[action])
+                if (!ofPad(b))
+                    list.push_back(b);
+        }
+        g_config.mouse.capture = fresh.mouse.capture;
+    }
+
+    bool keyBound(int scancode)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        ensureLoaded();
+        for (const Profile &profile : g_config.players)
+            for (const std::vector<Binding> &list : profile.actions)
+                if (std::find(list.begin(), list.end(), key(scancode)) != list.end())
+                    return true;
+        return false;
+    }
+
+    void lockMouse(Config &config, bool on) { lockMouseIn(config, on); }
+
     std::string configPath()
     {
         if (const char *path = std::getenv("PS2X_INPUT_CONFIG"); path && *path)
@@ -421,7 +523,7 @@ namespace bozo::app::input
             const Profile &profile = g_config.players[player];
             file << "\n[player" << (player + 1) << "]\ngamepad = "
                  << (profile.gamepad < 0 ? std::string("auto") : std::to_string(profile.gamepad)) << "\nrumble = "
-                 << profile.rumble << "\n";
+                 << profile.rumble << "\nstick_dead_zone = " << profile.deadZone << "\nstick_full_push = " << profile.fullPush << "\n";
             for (int action = 0; action < ActionCount; ++action)
             {
                 file << kActionNames[action] << " =";
@@ -431,7 +533,8 @@ namespace bozo::app::input
             }
         }
         file << "\n[mouse]\nsensitivity = " << g_config.mouse.sensitivity << "\ninvert_y = "
-             << (g_config.mouse.invertY ? "true" : "false") << "\ncapture = " << (g_config.mouse.capture ? "true" : "false") << "\n";
+             << (g_config.mouse.invertY ? "true" : "false") << "\ncapture = " << (g_config.mouse.capture ? "true" : "false")
+             << "\nright_stick = bound\n"; // (the right_stick_ lines above say how: load leaves them alone)
         return static_cast<bool>(file);
     }
 
@@ -442,45 +545,69 @@ namespace bozo::app::input
         std::lock_guard<std::mutex> lock(g_mutex);
         ensureLoaded();
         const Profile &profile = g_config.players[player];
+        const Sticks sticks = sticksOf(gamepad, profile);
         for (int action = kFirstWindowAction; action < ActionCount; ++action)
             for (const Binding &binding : profile.actions[action])
-                if (strength(binding, devices, gamepad) > 0.5f)
+                if (strength(binding, devices, gamepad, sticks) > 0.5f)
                     held |= 1u << (action - kFirstWindowAction);
         return held;
+    }
+
+    void mouseLook(float dx, float dy, float &right, float &down)
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        ensureLoaded();
+        const auto along = [&](int action) {
+            float moved = 0.0f;
+            for (const Binding &binding : g_config.players[0].actions[action])
+                if (binding.source == Source::MouseMove)
+                    moved = std::max(moved, (binding.code == 0 ? dx : dy) * static_cast<float>(binding.direction));
+            return moved;
+        };
+        right = along(RightStickRight) - along(RightStickLeft);
+        down = along(RightStickDown) - along(RightStickUp);
     }
 
     libs::PadInputState padState(int player, const Devices &devices, SDL_Gamepad *gamepad)
     {
         player = std::clamp(player, 0, kPlayers - 1);
         float value[ActionCount] = {};
+        float axes[ActionCount] = {}; // what the gamepad's own sticks and triggers push; value: everything else
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             ensureLoaded();
             const Profile &profile = g_config.players[player];
+            const Sticks sticks = sticksOf(gamepad, profile);
             for (int action = 0; action < ActionCount; ++action)
                 for (const Binding &binding : profile.actions[action])
-                    value[action] = std::max(value[action], strength(binding, devices, gamepad));
+                {
+                    float v = strength(binding, devices, gamepad, sticks);
+                    if (binding.source == Source::MouseMove && action >= RightStickLeft && action <= RightStickDown)
+                        v = devices.mouseLooks ? 0.0f : pastStart(v, action <= RightStickRight ? identity().mouseStartX : identity().mouseStartY);
+                    float &pushed = binding.source == Source::GamepadAxis ? axes[action] : value[action];
+                    pushed = std::max(pushed, v);
+                }
         }
         libs::PadInputState state;
         for (int button = 0; button < 16; ++button)
-            if (value[button] > 0.5f)
+            if (value[button] = std::max(value[button], axes[button]); value[button] > 0.5f)
                 state.buttons |= kButtonBits[button];
-        auto stick = [&value](int negative, int positive)
+        const auto stick = [&value, &axes](int left, int right, int up, int down, uint8_t &x, uint8_t &y)
         {
-            const float v = std::clamp(value[positive] - value[negative], -1.0f, 1.0f);
-            return static_cast<uint8_t>(std::lround(127.5f + v * 127.5f));
+            const Stick s = furtherStick({value[right] - value[left], value[down] - value[up]}, {axes[right] - axes[left], axes[down] - axes[up]});
+            const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(127.5f + std::clamp(v, -1.0f, 1.0f) * 127.5f)); };
+            x = byte(s.x);
+            y = byte(s.y);
         };
-        state.lx = stick(LeftStickLeft, LeftStickRight);
-        state.ly = stick(LeftStickUp, LeftStickDown);
-        state.rx = stick(RightStickLeft, RightStickRight);
-        state.ry = stick(RightStickUp, RightStickDown);
+        stick(LeftStickLeft, LeftStickRight, LeftStickUp, LeftStickDown, state.lx, state.ly);
+        stick(RightStickLeft, RightStickRight, RightStickUp, RightStickDown, state.rx, state.ry);
         // A pressed button's pressure is how far its binding is pushed: full for keys and digital buttons, the travel
         // of an analog trigger bound to it.
         for (int i = 0; i < 12; ++i)
             for (int button = 0; button < 16; ++button)
                 if (kButtonBits[button] == libs::kPadPressureOrder[i] && (state.buttons & kButtonBits[button]))
                     state.pressure[static_cast<size_t>(i)] = static_cast<uint8_t>(std::lround(255.0f * std::min(value[button], 1.0f)));
-        // PS2X_INPUT_LOG=1: each change of a player's buttons.
+        // PS2X_INPUT_LOG=1: each change of a player's buttons and right stick.
         static const bool log = std::getenv("PS2X_INPUT_LOG") != nullptr;
         static uint16_t s_lastButtons[kPlayers] = {};
         if (log && state.buttons != s_lastButtons[player])
@@ -489,11 +616,26 @@ namespace bozo::app::input
             std::fprintf(stderr, "[input] t=%.2f player %d buttons %04x\n", static_cast<double>(SDL_GetTicks()) / 1000.0, player + 1,
                          state.buttons);
         }
+        static std::pair<uint8_t, uint8_t> s_lastRight[kPlayers] = {{128, 128}, {128, 128}, {128, 128}, {128, 128}};
+        if (const std::pair<uint8_t, uint8_t> right{state.rx, state.ry}; log && right != s_lastRight[player])
+        {
+            s_lastRight[player] = right;
+            std::fprintf(stderr, "[input] t=%.2f player %d right stick %d %d\n", static_cast<double>(SDL_GetTicks()) / 1000.0, player + 1,
+                         state.rx, state.ry);
+        }
         return state;
     }
 
     const char *actionName(int action) { return action >= 0 && action < ActionCount ? kActionNames[action] : "?"; }
     const char *actionLabel(int action) { return action >= 0 && action < ActionCount ? kActionLabels[action] : "?"; }
+
+    const char *actionUse(int action)
+    {
+        for (const auto &[name, use] : identity().uses)
+            if (name == actionName(action))
+                return use.c_str();
+        return nullptr;
+    }
 
     std::string bindingName(const Binding &binding)
     {
@@ -587,6 +729,27 @@ namespace bozo::app::input
         }
     }
 
+    PadStyle padStyleOf(uint32_t id)
+    {
+        switch (SDL_GetGamepadTypeForID(id))
+        {
+        case SDL_GAMEPAD_TYPE_PS3:
+        case SDL_GAMEPAD_TYPE_PS4:
+        case SDL_GAMEPAD_TYPE_PS5:
+            return PadStyle::PlayStation;
+        case SDL_GAMEPAD_TYPE_XBOX360:
+        case SDL_GAMEPAD_TYPE_XBOXONE:
+            return PadStyle::Xbox;
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+            return PadStyle::Nintendo;
+        default:
+            return PadStyle::Unknown;
+        }
+    }
+
     PadStyle padStyle(int player, int chosen)
     {
         int count = 0;
@@ -594,25 +757,7 @@ namespace bozo::app::input
         const int place = chosen >= 0 ? chosen : player;
         PadStyle style = recompLauncher().pad;
         if (ids && place >= 0 && place < count)
-            switch (SDL_GetGamepadTypeForID(ids[place]))
-            {
-            case SDL_GAMEPAD_TYPE_PS3:
-            case SDL_GAMEPAD_TYPE_PS4:
-            case SDL_GAMEPAD_TYPE_PS5:
-                style = PadStyle::PlayStation;
-                break;
-            case SDL_GAMEPAD_TYPE_XBOX360:
-            case SDL_GAMEPAD_TYPE_XBOXONE:
-                style = PadStyle::Xbox;
-                break;
-            case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
-            case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
-                style = PadStyle::Nintendo;
-                break;
-            default:
-                style = PadStyle::Unknown;
-                break;
-            }
+            style = padStyleOf(ids[place]);
         SDL_free(ids);
         return style;
     }

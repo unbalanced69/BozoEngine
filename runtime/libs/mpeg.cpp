@@ -24,6 +24,13 @@ namespace bozo::libs
 
         MpegState &state(Libraries &l) { return l.mpeg; }
 
+        // BOZO_MPEG_LOG=1: libmpeg's calls and the coded video taken, on stderr.
+        bool mpegLog()
+        {
+            static const bool on = [] { const char *e = std::getenv("BOZO_MPEG_LOG"); return e && *e == '1'; }();
+            return on;
+        }
+
         // ---- The picture as the game receives it ----
 
         uint8_t clamp(int v) { return static_cast<uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v); }
@@ -53,6 +60,25 @@ namespace bozo::libs
                         }
             return out;
         }
+
+        // sceIpuRAW8 macroblocks, in the same column-major order: 16 x 16 Y, then 8 x 8 Cb and 8 x 8 Cr, a byte each.
+        std::vector<uint8_t> toRaw8(const YuvPicture &p)
+        {
+            const int w = p.width, h = p.height;
+            std::vector<uint8_t> out(static_cast<size_t>(w / 16) * (h / 16) * 384);
+            uint8_t *o = out.data();
+            for (int mx = 0; mx < w / 16; ++mx)
+                for (int my = 0; my < h / 16; ++my)
+                {
+                    for (int yy = 0; yy < 16; ++yy, o += 16)
+                        std::memcpy(o, &p.y[static_cast<size_t>(my * 16 + yy) * w + mx * 16], 16);
+                    for (const std::vector<uint8_t> *c : {&p.u, &p.v})
+                        for (int yy = 0; yy < 8; ++yy, o += 8)
+                            std::memcpy(o, &(*c)[static_cast<size_t>(my * 8 + yy) * (w / 2) + mx * 8], 8);
+                }
+            return out;
+        }
+        constexpr uint32_t kRaw8 = 0x80000000u; // in a picture call's macroblock count: sceMpegGetPictureRAW8's
 
         // ---- The video elementary stream ----
 
@@ -420,6 +446,8 @@ namespace bozo::libs
         // sceMpegReset(mp): the picture count and libmpeg's static word at 0x171904 cleared (no result).
         void reset(Libraries &l, Guest &g)
         {
+            if (mpegLog())
+                std::fprintf(stderr, "[mpeg] reset: %u pictures delivered, %zu bytes, %u starts\n", state(l).delivered, state(l).es.size(), state(l).starts);
             g.write32(g.arg(0) + 8, 0);
             if (l.mpegOptions.referenceLayout)
                 g.write32(0x171904, 0);
@@ -653,6 +681,8 @@ namespace bozo::libs
         {
             MpegState &s = state(l);
             pump(s);
+            if (mpegLog())
+                std::fprintf(stderr, "[mpeg] picture %u delivered (%zu decoded), %u starts\n", s.delivered, s.decoded.size(), s.starts);
             if (!s.decoded.empty()) // none past the last picture: an empty delivery
             {
                 const YuvPicture &p = s.decoded.front();
@@ -668,10 +698,10 @@ namespace bozo::libs
                                      static_cast<unsigned long long>(l.dispatcher()->kernel().vblankCount()),
                                      l.dispatcher()->now() / 294912000.0);
                 }
-                const std::vector<uint8_t> pixels = toGame(p);
+                const std::vector<uint8_t> pixels = mbcount & kRaw8 ? toRaw8(p) : toGame(p);
                 g.write(rgb, pixels.data(), static_cast<uint32_t>(pixels.size()));
                 // A port that shows the movie itself (bozo/render/movie.h) gets the picture in rows.
-                if (const bozo::render::MoviePictureHook hook = bozo::render::moviePictureHook())
+                if (const bozo::render::MoviePictureHook hook = bozo::render::moviePictureHook(); hook && !(mbcount & kRaw8))
                 {
                     const int w = p.width, h = p.height, mbh = h / 16;
                     std::vector<uint8_t> rows(pixels.size());
@@ -692,7 +722,7 @@ namespace bozo::libs
                 s.base = l.dispatcher()->kernel().vblankCount() - 1;
             g.write32(s.mp + 8, s.delivered);
             g.write32(s.work + 0xD8, rgb);
-            g.write32(s.work + 0xE4, mbcount);
+            g.write32(s.work + 0xE4, mbcount & ~kRaw8);
             ++s.delivered;
             g.ret(0);
         }
@@ -705,12 +735,20 @@ namespace bozo::libs
         // delivered as the thread resumes. Else delivered now; 0.
         void getPicture(Libraries &l, Guest &g) { getPictureOn(l, g, g.arg(1), g.arg(2)); }
 
+        // sceMpegGetPictureRAW8(mp, raw8, mbcount): the same, the picture as 8-bit YCbCr macroblocks.
+        void getPictureRaw8(Libraries &l, Guest &g) { getPictureOn(l, g, g.arg(1), (g.arg(2) & ~kRaw8) | kRaw8); }
+
         void getPictureOn(Libraries &l, Guest &g, uint32_t rgb, uint32_t mbcount)
         {
             MpegState &s = state(l);
             ee::Kernel &k = l.dispatcher()->kernel();
+            if (l.mpegOptions.ipuInput)
+                while (!available(s, s.delivered) && ioIpuPull(l)) // what the game's running IPU chain holds
+                    ;
             if (!available(s, s.delivered))
             {
+                if (mpegLog())
+                    std::fprintf(stderr, "[mpeg] picture %u: no data (%u starts)\n", s.delivered, s.starts);
                 const uint8_t data[32] = {static_cast<uint8_t>(kCbNodata)};
                 const bool reference = l.mpegOptions.referenceLayout, sdk = l.mpegOptions.sdkNodata;
                 // The callback's data: from the game's heap (the reference's), or the work area's first bytes.
@@ -823,6 +861,8 @@ namespace bozo::libs
     void mpegIpuInput(Libraries &l, const uint8_t *data, size_t bytes)
     {
         MpegState &s = state(l);
+        if (mpegLog())
+            std::fprintf(stderr, "[mpeg] input %zu + %zu, %u starts, first %02x%02x%02x%02x\n", s.es.size(), bytes, s.starts, data[0], data[1], data[2], data[3]);
         s.es.insert(s.es.end(), data, data + bytes);
         videoIn(l, s);
     }
@@ -843,6 +883,7 @@ namespace bozo::libs
         out.push_back({"sceMpegDemuxPssRing", kMpeg, demux});
         out.push_back({"sceMpegAddBs", kMpeg, addBs});
         out.push_back({"sceMpegGetPicture", kMpeg, getPicture});
+        out.push_back({"sceMpegGetPictureRAW8", kMpeg, getPictureRaw8});
         out.push_back({"sceMpegIsEnd", kMpeg, isEnd});
         out.push_back({"videoCallback__FP7sceMpegP16sceMpegCbDataStrPv", kMpeg, videoCallback});
     }

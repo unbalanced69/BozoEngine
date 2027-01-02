@@ -57,7 +57,7 @@ and a function's own constants stay.
 | `layout` | It sits between two identified functions of its library in the reference's order, its code is close (0.75, or 0.90 under 16 words), and nothing in that span is as close. Identical twins (`AddIntcHandler`, `AddIntcHandler2`) are told apart by that order. |
 | `rpc` | Same place, same shape (the instruction sequence without registers or fields), the same RPC function number passed to `sceSifCallRpc`. |
 | `drift` | Same place, shape at least 0.85, at least 3 identified calls agree, at least 2 distinctive constant loads agree. |
-| `reviewed` | A person read the code: a `--reviewed` line (`name 0xADDR # evidence`). The tool refuses a line that contradicts its own matches. |
+| `reviewed` | A person read the code: a `--reviewed` line (`name 0xADDR # evidence`). It replaces a match made from likeness (`string`, `layout`, `calls`) at another address, and says so; the tool refuses a line that contradicts any other match. |
 
 A close function that loads another constant into an argument register is a sibling (the RPC or kernel call next to the
 right one), never the same function. A rival check refuses a fuzzy match when another reference function, not placed

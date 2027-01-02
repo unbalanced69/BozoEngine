@@ -7,7 +7,7 @@
 using namespace bozo::native::irx;
 namespace {
 void check(bool ok,const char *what){if(!ok)throw std::runtime_error(std::string("host services: ")+what);}
-enum : uint32_t {kMemcmp=0xf800,kSprintf=0xf808,kStrcat=0xf810,kStrcmp=0xf818,kStrcpy=0xf820,kStrncpy=0xf828,
+enum : uint32_t {kVsprintf=0xf8f8,kMemcmp=0xf800,kSprintf=0xf808,kStrcat=0xf810,kStrcmp=0xf818,kStrcpy=0xf820,kStrncpy=0xf828,
     kRelease=0xf830,kCreate=0xf838,kStart=0xf840,kDelete=0xf848,kExit=0xf850,kTerminate=0xf858,kCancelWakeup=0xf860,
     kSleep=0xf868,kWakeup=0xf870,kFrameWait=0xf878,kAllocTimer=0xf880,kCompare=0xf888,kMode=0xf890,kCounter=0xf898,
     kText=0x30000,kOther=0x30100,kDescriptor=0x30200};
@@ -41,6 +41,8 @@ void strings(Env &e){
     const auto length=call(e,kSprintf,kText+0x80,kOther,kText+0x40,uint32_t(-5));
     check(get(e,kText+0x80)=="ax=-5 002f q     7% 9  |","sprintf stack arguments and flags");
     check(length==get(e,kText+0x80).size(),"sprintf length");
+    const uint32_t list[]={kText+0x40,uint32_t(-5),0x2f,'q',7,9};for(unsigned i=0;i<6;++i)e.w32(kText+0xc0+i*4,list[i]);
+    check(call(e,kVsprintf,kText+0x100,kOther,kText+0xc0)==length && get(e,kText+0x100)==get(e,kText+0x80),"vsprintf from a list in memory");
     for(uint32_t i=0;i<700;++i)e.w8(kText+0x400+i,'z');
     e.w8(kText+0x400+700,0);put(e,kOther,"%s");
     check(call(e,kSprintf,kText+0x800,kOther,kText+0x400)==700 && get(e,kText+0x800).size()==700,"sprintf of a long string");
@@ -119,7 +121,7 @@ void run(){
     bozo::libs::Libraries libraries;CompiledLibraries host{libraries,0x10000};
     exits=frames=0;
     host.addImage({"services",0x5e5,0xf000,0xf000,0,std::vector<uint8_t>(0x1000),
-        {{kMemcmp,"sysclib",11},{kSprintf,"sysclib",19},{kStrcat,"sysclib",20},{kStrcmp,"sysclib",22},
+        {{kVsprintf,"sysclib",42},{kMemcmp,"sysclib",11},{kSprintf,"sysclib",19},{kStrcat,"sysclib",20},{kStrcmp,"sysclib",22},
          {kStrcpy,"sysclib",23},{kStrncpy,"sysclib",30},{kRelease,"loadcore",7},{kCreate,"thbase",4},
          {kStart,"thbase",6},{kDelete,"thbase",5},{kExit,"thbase",8},{kTerminate,"thbase",10},
          {kCancelWakeup,"thbase",28},{kSleep,"thbase",24},{kWakeup,"thbase",26},{kFrameWait,"vblank",5},

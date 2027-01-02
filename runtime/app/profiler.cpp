@@ -247,6 +247,46 @@ namespace bozo::app::profiler
 
 #if BOZO_PROFILER_WINDOWS
         // The executable's COFF symbol table: its functions (type 0x20) in code sections, by their RVA.
+        // A program linked by lld-link or MSVC has no symbol table of its own: its names come from the PDB beside it, by
+        // dbghelp (loaded when needed; a handle of the profiler's own, apart from a crash handler's session).
+        std::string pdbName(uint64_t pc)
+        {
+            struct Info // SYMBOL_INFO, its name's room included
+            {
+                ULONG sizeOfStruct, typeIndex;
+                ULONG64 reserved[2];
+                ULONG index, size;
+                ULONG64 modBase;
+                ULONG flags;
+                ULONG64 value, address;
+                ULONG reg, scope, tag, nameLen, maxNameLen;
+                CHAR name[512];
+            };
+            using Initialize = BOOL(WINAPI *)(HANDLE, PCSTR, BOOL);
+            using LoadModule = DWORD64(WINAPI *)(HANDLE, HANDLE, PCWSTR, PCWSTR, DWORD64, DWORD, void *, DWORD);
+            using FromAddr = BOOL(WINAPI *)(HANDLE, DWORD64, DWORD64 *, Info *);
+            static const HANDLE session = reinterpret_cast<HANDLE>(uintptr_t(0x50524F46));
+            static const FromAddr fromAddr = []() -> FromAddr {
+                const HMODULE dll = LoadLibraryW(L"dbghelp.dll");
+                if (!dll)
+                    return nullptr;
+                const auto initialize = reinterpret_cast<Initialize>(reinterpret_cast<void *>(GetProcAddress(dll, "SymInitialize")));
+                const auto load = reinterpret_cast<LoadModule>(reinterpret_cast<void *>(GetProcAddress(dll, "SymLoadModuleExW")));
+                const auto look = reinterpret_cast<FromAddr>(reinterpret_cast<void *>(GetProcAddress(dll, "SymFromAddr")));
+                wchar_t path[MAX_PATH * 4];
+                const DWORD n = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+                if (!initialize || !load || !look || !n || n >= std::size(path) || !initialize(session, nullptr, FALSE) ||
+                    !load(session, nullptr, path, nullptr, reinterpret_cast<DWORD64>(GetModuleHandleW(nullptr)), 0, nullptr, 0))
+                    return nullptr;
+                return look;
+            }();
+            Info info{};
+            info.sizeOfStruct = offsetof(Info, name) + 4; // SYMBOL_INFO's own size: a name of one character, padded
+            info.maxNameLen = static_cast<ULONG>(sizeof info.name - 1);
+            DWORD64 into = 0;
+            return fromAddr && fromAddr(session, pc, &into, &info) ? std::string(info.name) : std::string();
+        }
+
         Symbols loadSymbols()
         {
             Symbols s;
@@ -473,6 +513,11 @@ namespace bozo::app::profiler
             const Symbols &s = symbols();
             if (pc < s.begin || pc >= s.end)
                 return moduleOf(pc);
+#if BOZO_PROFILER_WINDOWS
+            if (s.sorted.empty())
+                if (const std::string name = pdbName(pc); !name.empty())
+                    return readable(name);
+#endif
             auto it = std::upper_bound(s.sorted.begin(), s.sorted.end(), pc, [](uint64_t a, const Symbol &b) { return a < b.address; });
             if (it == s.sorted.begin())
                 return "[program]";

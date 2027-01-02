@@ -380,6 +380,16 @@ namespace bozo::vu0
         return q;
     }
 
+    // The random number register R: 23 bits, read as a float in [1, 2). vrnext shifts it left with bits 4 and 22
+    // exclusive-ored into bit 0 (a maximal-length register: the same sequence on every machine).
+    inline void randomInit(R5900Context *ctx, uint32_t v) { ctx->vu0_r = v & 0x7FFFFFu; }
+    inline void randomNext(R5900Context *ctx)
+    {
+        const uint32_t r = ctx->vu0_r;
+        ctx->vu0_r = ((r << 1) | (((r >> 4) ^ (r >> 22)) & 1u)) & 0x7FFFFFu;
+    }
+    inline Vec random(const R5900Context *ctx) { return broadcast(0x3F800000u | (ctx->vu0_r & 0x7FFFFFu)); }
+
     // VU0 data memory: 4 KB, addressed in quadwords by a VI register; the address wraps at 4 KB (Q13).
     inline uint8_t *quad(Runtime *rt, uint32_t index) { return bozo_vu0_memory(rt) + ((index & 0xFFu) << 4); }
     inline void lq(Runtime *rt, Vec &d, uint32_t index, uint32_t dest)

@@ -489,7 +489,7 @@ namespace bozo::ee
     {
         switch (reg)
         {
-        case 9: return static_cast<uint32_t>(now(ctx));
+        case 9: return static_cast<uint32_t>(now(ctx)) + countOffset_;
         case kCop0Pccr: return pccr_;
         case kCop0Pcr0: return perfCounter(ctx, 0);
         case kCop0Pcr1: return perfCounter(ctx, 1);
@@ -519,6 +519,7 @@ namespace bozo::ee
             perfSince_ = now(ctx);
             return;
         }
+        case 9: countOffset_ = value - static_cast<uint32_t>(now(ctx)); return; // Count (Bully's timer, 0x2102e0)
         case kCop0Epc: epc_ = value; return;
         case kCop0ErrorEpc: errorEpc_ = value; return;
         default: break;
@@ -966,8 +967,16 @@ namespace bozo::ee
         const int32_t a0 = static_cast<int32_t>(arg(ctx, 0));
         switch (call)
         {
-        case KernelCall::InitSys: ret(ctx, 0); return false;
-        case KernelCall::InitThread: ret(ctx, 1); return false;
+        case KernelCall::InitSys: // libkernel's calls InitThread
+            k.changePriority(0, 1, false);
+            ret(ctx, 0);
+            return false;
+        case KernelCall::InitThread:
+            // libkernel's own creates its top thread and then gives the caller priority 1: threads a game makes with
+            // priority 1 take turns with the main thread (Bully's movie player rotates that queue).
+            k.changePriority(0, 1, false);
+            ret(ctx, 1);
+            return false;
         case KernelCall::CreateThread:
         {
             // ee_thread_t: status, func, stack, stack_size, gp_reg, initial_priority, current_priority, attr, option.
@@ -1207,7 +1216,7 @@ namespace bozo::ee
         a.raw(rt_.memory.flat(), kFlatBytes);
         a.end();
         a.begin("dispatcher");
-        state::fields(a, rt_.cop0Status, osdConfig, osdConfig2, cycle_, pccr_, pcr_, perfSince_, epc_, errorEpc_,
+        state::fields(a, rt_.cop0Status, osdConfig, osdConfig2, cycle_, countOffset_, pccr_, pcr_, perfSince_, epc_, errorEpc_,
                       heapStart_, heapSize_, gsImr_, vsyncFlag_, vsyncCsr_, syncVCallback_, syncVGp_, syncVAtVblank_,
                       framesCompleted_, checkpoints_, sliceStart_, timerPending_, outcallCheckpoints_, recentPcs_,
                       recentNext_, lastThread_, lastDepth_, lastHandlerEnded_, started_, deferredPc_, dispatches, stops,

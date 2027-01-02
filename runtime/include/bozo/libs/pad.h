@@ -57,7 +57,8 @@ namespace bozo::libs
     // LEFT RIGHT START SELECT L3 R3. Player 1 always has a controller; players 2-4 only when they have a script (as
     // the reference's PS2X_PAD2_SCRIPT..PS2X_PAD4_SCRIPT). The D-pad also moves the left stick to its end (as the
     // reference's input does) and every button pressed reports full pressure. Sticks alone, with no button bit and no
-    // pressure: LUP LDOWN LLEFT LRIGHT (left stick) and RUP RDOWN RLEFT RRIGHT (right stick) push that stick to its end;
+    // pressure: LUP LDOWN LLEFT LRIGHT (left stick) and RUP RDOWN RLEFT RRIGHT (right stick) push that stick to its end,
+    // or with a number that percentage of the way (LUP60);
     // they override the D-pad's push on the same axis (a game that reads the D-pad apart can be given stick moves).
     class ScriptInput final : public PadInput
     {

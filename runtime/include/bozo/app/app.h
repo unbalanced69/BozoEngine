@@ -10,6 +10,8 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
+#include <utility>
 
 namespace bozo::app
 {
@@ -20,6 +22,18 @@ namespace bozo::app
         std::string xdgFolder;  // elsewhere: $XDG_DATA_HOME/<xdgFolder> (empty: folder)
         std::string bootElf;    // the game's boot ELF ("SCUS_971.01"), for findGameData
         std::string dataFolder = "game"; // where the game data is looked for, beside the executable or the user folder
+        // Escape closes the game: pressed twice within three seconds, so a stray press loses nothing. With the settings window open it
+        // closes that instead. The engine's default keys then leave Escape alone; while a binding uses it, it never closes the game.
+        bool escapeQuits = false;
+        // The part of the right stick's travel the game ignores, sideways and up or down (0..1): the locked mouse starts
+        // past it, so that a slow movement turns the camera too.
+        float mouseStartX = 0.0f, mouseStartY = 0.0f;
+        // Player 1's default keys and mouse in place of the engine's: an input.ini action and its bindings ("cross",
+        // "key:SPACE, mouse:LEFT"); empty: the engine's. The mouse's movement is the right stick either way.
+        std::vector<std::pair<std::string, std::string>> keyboard;
+        bool lockMouse = false; // the mouse locked while playing unless input.ini says otherwise
+        // What the game does with a button ("cross", "Sprint"), short: the Controls page names the keys by it.
+        std::vector<std::pair<std::string, std::string>> uses;
     };
 
     // Before anything below (the user folder is fixed at its first use).

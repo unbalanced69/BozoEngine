@@ -285,6 +285,7 @@ namespace bozo::ee
         std::map<uint32_t, KernelCall> kernelCalls_;
         uint64_t cycle_ = 0;
         uint32_t pccr_ = 0;
+        uint32_t countOffset_ = 0; // Count less the EE clock's low word: 0 until the game writes Count
         uint32_t pcr_[2] = {0, 0};
         uint64_t perfSince_ = 0;
         uint32_t epc_ = 0;

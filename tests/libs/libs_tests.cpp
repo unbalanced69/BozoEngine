@@ -524,6 +524,9 @@ void scriptSticks() {
     eq("D-pad up still a button",s.buttons,bozo::libs::kPadUp);eq("LDOWN wins over the D-pad's push",s.ly,0xFF);
     input.read(8,0,s);eq("D-pad alone still pushes the stick",s.lx,0x00);
     input.read(10,0,s);eq("released sticks centre",s.ly,0x80);
+    bozo::libs::ScriptInput part;eq("part of the way parses",part.load(0,"0:LUP50/2,0:LRIGHT0/2",error),true);
+    part.read(0,0,s);eq("LUP50",s.ly,0x40);eq("LRIGHT0: centred",s.lx,0x80);
+    eq("over 100 refused",part.load(0,"0:LUP101/2",error),false);
     bozo::libs::ScriptInput bad;eq("unknown names still refused",bad.load(0,"0:LSIDE/2",error),false);
 }
 void liveScriptInput() {
@@ -1184,10 +1187,27 @@ int main()
             eq("an idle path's status is read", bozo::libs::ioKnown(address, 4, false), 1);
             eq("and not stored", bozo::libs::ioKnown(address, 4, true), 0);
         }
-        for (const uint32_t address : {0x10003010u, 0x10003820u, 0x10003C20u})
+        eq("GIF_MODE is stored", bozo::libs::ioKnown(0x10003010u, 4, true), 1);
+        eq("and not read", bozo::libs::ioKnown(0x10003010u, 4, false), 0);
+        for (const uint32_t address : {0x10003820u, 0x10003C20u})
         {
-            eq("a path's mode or error mask is stored", bozo::libs::ioKnown(address, 4, true), 1);
-            eq("and not read", bozo::libs::ioKnown(address, 4, false), 0);
+            eq("a VIF's error mask is stored", bozo::libs::ioKnown(address, 4, true), 1);
+            eq("and read", bozo::libs::ioKnown(address, 4, false), 1);
+        }
+        {
+            // VIFn_ERR reads back its three bits; GIF_STAT gives GIF_MODE's M3R and IMT, and PATH3 as a port's model has it.
+            bozo::libs::Libraries libs;
+            uint32_t pending = 0;
+            bozo::libs::ioStore(libs, 0x10003C20, 4, 0xFE, 0);
+            eq("VIF1_ERR keeps 3 bits", bozo::libs::ioLoad(libs, 0x10003C20, 4, pending, 0), 6);
+            eq("VIF0_ERR is its own", bozo::libs::ioLoad(libs, 0x10003820, 4, pending, 0), 0);
+            eq("GIF_STAT is idle", bozo::libs::ioLoad(libs, 0x10003020, 4, pending, 0), 0);
+            bozo::libs::ioStore(libs, 0x10003010, 4, 0xFF, 0);
+            eq("M3R and IMT", bozo::libs::ioLoad(libs, 0x10003020, 4, pending, 0), 5);
+            libs.io.path3Masked = true;
+            eq("M3P", bozo::libs::ioLoad(libs, 0x10003020, 4, pending, 0), 7);
+            libs.io.path3Held = true;
+            eq("FQC with data held", bozo::libs::ioLoad(libs, 0x10003020, 4, pending, 0), 0x10000007);
         }
         for (const uint32_t address : {0x10003000u, 0x10003810u, 0x10003C10u})
         {
@@ -1240,7 +1260,7 @@ int main()
         eq("IPU_CTRL is read", bozo::libs::ioKnown(0x10002010u, 4, false), 1);
         eq("IPU_CTRL is stored", bozo::libs::ioKnown(0x10002010u, 4, true), 1);
         eq("IPU_CMD is read", bozo::libs::ioKnown(0x10002000u, 4, false), 1);
-        eq("IPU_CMD is not stored", bozo::libs::ioKnown(0x10002000u, 4, true), 0);
+        eq("IPU_CMD is stored (BCLR; another command throws)", bozo::libs::ioKnown(0x10002000u, 4, true), 1);
         eq("IMR is stored", bozo::libs::ioKnown(0x12001010u, 8, true), 1);
         eq("IMR is not read", bozo::libs::ioKnown(0x12001010u, 8, false), 0);
         eq("a timer register is a word", bozo::libs::ioKnown(0x10001800u, 2, false), 0);

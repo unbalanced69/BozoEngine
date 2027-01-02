@@ -225,7 +225,7 @@ output, native calls do not write valid guarded output buffers, and inaccessible
 | `sceGsSetDefClear(clear, ztest, x, y, w, h, r, g, b, a, z)` | TEST, PRIM sprite, RGBAQ (Q 1.0), two XYZ2, TEST; returns 0 | returns 0 (libgraph: 6) |
 | `sceGsSetDefLoadImage(lp, dbp, dbw, dpsm, x, y, w, h)` | the GIF tag, BITBLTBUF, TRXPOS, TRXREG, TRXDIR 0, the IMAGE tag (its size from the format, as libgraph's table); returns 0 | BITBLTBUF has SBW = 1; returns 0 (libgraph: 6) |
 | `sceGsSetDefStoreImage(sp, sbp, sbw, spsm, x, y, w, h)` | VIF codes, the GIF tag, BITBLTBUF, TRXPOS, TRXREG, FINISH, TRXDIR 1; returns 0 | the first VIF code is a NOP (libgraph: MSKPATH3); BITBLTBUF has DBW = 1; returns 0 (libgraph: 7) |
-| `sceGsPutDrawEnv(packet)` | returns 0 without reading the packet; the port supplies native materials | |
+| `sceGsPutDrawEnv(packet)` | returns 0 without reading the packet; the port supplies native materials. A port that runs the graphics transfers (`Libraries::dmaStarted`) is given it as a channel 2 transfer, as `sceGsExecLoadImage`'s two | |
 | `sceGsSyncPath(mode, timeout)` | 0: nothing is ever in flight | |
 | `sceGsSyncVCallback(func)` | keeps `func`, run at the native frame boundary (`kernel.md` section 2) instead of as an INTC 2 handler; returns the previous one, 0 removes it | |
 | `sceGsSyncV(mode)` | 1 when the frames ended by then (this one included) are odd, else 0 | (settled on all 8 calls of boot and 2,290 of match1p; the vblank count's parity matches only half of them) |
@@ -286,7 +286,7 @@ only with a script, as the reference's `PS2X_PAD2_SCRIPT`..`PS2X_PAD4_SCRIPT` in
 | `scePadInfoMode(port, slot, term, offs)` | terms 1 and 2 (current, extended ID): 4 before analog mode is set, 7 once `scePadSetMainMode(.., 1, ..)` completed |
 | `scePadInfoAct(port, slot, -1, 0)` | 2 actuators |
 | `scePadSetMainMode`, `scePadSetActAlign`, `scePadSetActDirect`, `scePadInfoPressMode`, `scePadEnterPressMode` | 1 (the modes, the alignment and the motor levels kept) |
-| `scePadRead(port, slot, data)` | 1, and the data: status 0, the mode ID (`0x79` in pressure mode, `0x73` analog, `0x41` digital), the buttons active low, then the right and left sticks, then twelve pressures |
+| `scePadRead(port, slot, data)` | 1, and the data: status 0, the mode ID (`0x79` in pressure mode, `0x73` analog, `0x41` digital), the buttons active low, then the right and left sticks, then twelve pressures. The same bytes go to the start of both 128-byte halves of `scePadPortOpen`'s buffer, where PADMAN leaves them (Mortal Kombat: Shaolin Monks reads its buttons there) |
 
 The script's button maps as the reference's input did: the D-pad also pushes the left stick to its end (left `lx = 0`,
 right `lx = 0xff`, up `ly = 0`, down `ly = 0xff`); a pressed button reports pressure `0xff`. The reference's pressure
@@ -586,6 +586,13 @@ such transfer's QWC quadwords from MADR (normal mode, from memory; anything else
 as the transfer starts, waking a thread waiting for a picture they make decodable. The transfer still completes as
 section 11 says, once the decoder asked for more data. Shrek SuperSlam's NVL player streams its .M2V files so, 256 KB
 a transfer from a ring of four file buffers (Nodata callback 0x361de0; its channel 4 handler 0x361248 starts the next).
+
+A source chain on channel 4 (CRI's Sofdec: Mortal Kombat: Shaolin Monks) is taken a tag at a time, only when a picture needs
+more data (`ioIpuPull`), and completes at its last block. MADR, QWC and TADR then read as the hardware leaves them, so a game
+that stops the channel can start it again where it was. CALL and RET tags fault. `sceMpegGetPictureRAW8(mp, raw8, mbcount)` is
+`sceMpegGetPicture` with the picture as 384-byte YCbCr macroblocks (16 x 16 Y, 8 x 8 Cb, 8 x 8 Cr), in the same column order.
+`BOZO_MPEG_LOG=1` (environment) writes libmpeg's calls, the coded video taken and channel 4's starts to stderr.
+
 The video stream ends at its sequence end (`00 00 01 b7`): bytes after it are dropped, on any input path. NVL's last
 transfer of a movie is a whole buffer whose tail, past the file's end, is stale data the IPU never decodes (ACTIVISN.M2V:
 4,814,866 bytes, the last 166 KB of its 19th transfer); decoded, it was 28 damaged macroblock rows.
@@ -741,13 +748,15 @@ graphics guard rejects any attempt to access retired graphics devices before the
 | 0x1000d000, 0x1000d400 | D8_CHCR, D9_CHCR | A start in normal mode copies QWC quadwords between MADR and the scratchpad at SADR, then completes. Soulcalibur III moves its packets and working data this way (0x10cf10, 0x10d06c: 165,703 and 83,466 starts in 3000 boot frames, 142 k with memory changed) |
 | 0x1000d080, 0x1000d480 | D8_SADR, D9_SADR | Read back as stored (Soulcalibur III's scratchpad flush reads D8_SADR, 0x10db18) |
 | 0x1000f520 | D_ENABLER | 0: no transfer is ever suspended (none runs) |
-| 0x10003020, 0x10003800, 0x10003c00 | GIF_STAT, VIF0_STAT, VIF1_STAT | 0: idle, reads only. Soulcalibur III reads GIF_STAT once at its DMA setup and VIF1_STAT in its video mode wait (0x1277ec) |
-| 0x10003010, 0x10003820, 0x10003c20 | GIF_MODE, VIF0_ERR, VIF1_ERR | Stores accepted with no effect: there is no path and no error to mask (Soulcalibur III's main loop stores 7 to both ERRs every frame, 0x12dee8) |
+| 0x10003020 | GIF_STAT | Reads only: M3R and IMT as GIF_MODE has them, M3P and FQC (16) as the port's VIF and GIF model sets `IoState::path3Masked` and `path3Held`, else 0: idle. RenderWare's driver masks PATH3 (MSKPATH3), starts a GIF chain of textures and waits for M3P, then for data in the FIFO (Bully 0x232bd0, 0x232c38). Soulcalibur III reads it once at its DMA setup |
+| 0x10003800, 0x10003c00 | VIF0_STAT, VIF1_STAT | 0: idle, reads only. Soulcalibur III reads VIF1_STAT in its video mode wait (0x1277ec) |
+| 0x10003010 | GIF_MODE | Kept (M3R, IMT), read through GIF_STAT |
+| 0x10003820, 0x10003c20 | VIF0_ERR, VIF1_ERR | Kept (3 bits) and read back, no other effect: there is no error to mask (Soulcalibur III's main loop stores 7 to both every frame, 0x12dee8; Bully sets ME0 in both from VIF0's, 0x234d10) |
 | 0x10003000, 0x10003810, 0x10003c10 | GIF_CTRL, VIF0_FBRST, VIF1_FBRST | Stores accepted: a reset has nothing to clear (no transfer is ever queued or stalled in the library). An FBRST store is handed to `Libraries::vifFbrst` (vif, value) when a port set it: a port modelling a VIF that stalls on a VIFcode's interrupt bit resumes it on STC (Shrek SuperSlam's NGL VIF1 handler, 0x3323d0). libgraph's sceGsResetPath and libvu0's sceVpu0Reset write them (0x2b3440, 0x2b6608) |
 | 0x10003830, 0x10003c30 | VIF0_MARK, VIF1_MARK | Kept (16 bits) and read back (`IoState::vifMark`); a port's VIF model sets it when it runs a MARK VIFcode. NGL's VIF1 interrupt handler reads VIF1_MARK to tell its interrupts apart (0x332350); sceVpu0Reset clears VIF0's |
 | 0x10004000, 0x10005000, 0x10006000 | VIF0, VIF1, GIF FIFOs | Quadword stores counted (`IoState::fifoWrites`) and handed, in order, to `Libraries::fifoWritten` (fifo 0-2, low and high halves) when a port set it; else dropped, as what DMA sends there is. sceVpu0Reset and sceGsResetPath each store two (their reset VIFcodes) |
 | 0x12001010 | IMR | Stores accepted with no effect: the mask has no device behind it and nothing raises INTC 0 |
-| 0x10002000-0x10002030 | IPU_CMD, IPU_CTRL, IPU_BP, IPU_TOP | Read 0, a decoder at rest; IPU_CTRL takes stores with no effect, a store to IPU_CMD faults (a decode with no answer). Soulcalibur III saves and restores them around Sofdec's libmpeg use (0x3c2020) |
+| 0x10002000-0x10002030 | IPU_CMD, IPU_CTRL, IPU_BP, IPU_TOP | Read 0, a decoder at rest; IPU_CTRL takes stores with no effect, so does IPU_CMD's BCLR (code 0: an empty FIFO emptied); any other IPU_CMD faults (a decode with no answer). Soulcalibur III saves and restores them around Sofdec's libmpeg use (0x3c2020) |
 | 0x12001080 | SIGLBLID | Stores accepted with no effect, for the same reason (Soulcalibur III's frame kick clears it, 0x10f150) |
 | 0x1000f590 | D_ENABLEW | kept |
 | 0x12000000-f0 | obsolete GS display-register stores | acknowledged and discarded; native presentation owns the display, no register bank is retained |

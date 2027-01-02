@@ -116,6 +116,7 @@ namespace bozo::app
         // The input just bound is not also a menu's: Dear ImGui and the host (Escape: back) don't get it until this time
         // (SDL_GetTicks).
         uint64_t bindingQuietUntil = 0;
+        ImRect bindingCancel{}; // where Cancel is: a click there is not the input awaited
         bool bindingQuiet() const { return bindingAction >= 0 || SDL_GetTicks() < bindingQuietUntil; }
         // Before each frame: gamepads steer the menus, except while one's button is being bound.
         void quietGamepads()
@@ -125,6 +126,41 @@ namespace bozo::app
                 io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
             else
                 io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        }
+        // After the SDL backend's part of a frame: its reading of the sticks, which scroll a page at a touch past a quarter of
+        // their travel, replaced by one with the players' dead zone, and never less than a menu's own.
+        void settleSticks()
+        {
+            constexpr int kMenuDeadZone = 40;
+            ImGuiContext &g = *ImGui::GetCurrentContext();
+            for (int i = g.InputEventsQueue.Size - 1; i >= 0; --i)
+                if (const ImGuiInputEvent &e = g.InputEventsQueue[i]; e.Type == ImGuiInputEventType_Key &&
+                    e.Key.Key >= ImGuiKey_GamepadLStickLeft && e.Key.Key <= ImGuiKey_GamepadRStickDown)
+                    g.InputEventsQueue.erase(&g.InputEventsQueue[i]);
+            int dead = kMenuDeadZone;
+            {
+                input::Config &config = input::config();
+                std::lock_guard<std::mutex> lock(input::configMutex());
+                dead = std::max(dead, config.players[0].deadZone);
+            }
+            std::array<float, 8> pushed{}; // left, right, up, down of the left stick, then of the right one
+            int count = 0;
+            SDL_JoystickID *ids = SDL_GetGamepads(&count);
+            for (int n = 0; n < count; ++n)
+                if (SDL_Gamepad *pad = SDL_GetGamepadFromID(ids[n]))
+                    for (int stick = 0; stick < 2; ++stick)
+                    {
+                        const auto axis = [&](int code) { return static_cast<float>(SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(code))) / 32767.0f; };
+                        const int x = stick ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX;
+                        const input::Stick s = input::shapeStick({axis(x), axis(x + 1)}, dead, 95);
+                        const std::array<float, 4> way{-s.x, s.x, -s.y, s.y};
+                        for (size_t k = 0; k < 4; ++k)
+                            pushed[static_cast<size_t>(stick) * 4 + k] = std::max(pushed[static_cast<size_t>(stick) * 4 + k], way[k]);
+                    }
+            SDL_free(ids);
+            for (int k = 0; k < 8; ++k)
+                ImGui::GetIO().AddKeyAnalogEvent(static_cast<ImGuiKey>(ImGuiKey_GamepadLStickLeft + k), pushed[static_cast<size_t>(k)] > 0.1f,
+                                                 pushed[static_cast<size_t>(k)]);
         }
         bool bindingKeys = true; // that input: a key or the mouse (true), or a gamepad's (false), as the device shown
         // The Controls tab's device shown for the player: its gamepad, or player 1's keyboard (and mouse). Automatic:
@@ -226,17 +262,19 @@ namespace bozo::app
                 return;
             }
         }
-        if (!(event.type == SDL_EVENT_KEY_DOWN && (m.settings || m.pages) && m.bindingQuiet()))
+        // A click or the wheel awaited by Add, anywhere but on Cancel, is a binding and not the page's.
+        const bool mousePress = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_WHEEL;
+        const bool bindsMouse = mousePress && (m.settings || m.pages) && m.bindingAction >= 0 && m.bindingKeys &&
+                                !(event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && m.bindingCancel.Contains(ImVec2(event.button.x, event.button.y)));
+        if (!bindsMouse && !(event.type == SDL_EVENT_KEY_DOWN && (m.settings || m.pages) && m.bindingQuiet()))
             ImGui_ImplSDL3_ProcessEvent(&event);
-        // Controls: the first input since Add was clicked (mouse input only over the game, not over the panel).
+        // Controls: the first input since Add was clicked (the mouse's movement is picked in the Mouse menu instead).
         if ((m.settings || m.pages) && m.bindingAction >= 0)
         {
             input::Binding binding;
             if (input::bindingFromEvent(event, binding) && isPadBinding(binding) != m.bindingKeys)
             {
-                const bool mouse = binding.source == input::Source::MouseButton || binding.source == input::Source::MouseWheel ||
-                                   binding.source == input::Source::MouseMove;
-                if (!(mouse && ImGui::GetIO().WantCaptureMouse))
+                if (binding.source != input::Source::MouseMove && (!mousePress || bindsMouse))
                 {
                     // config() takes the same (non-recursive) mutex: fetched before the lock, as the other callers do.
                     // Under the lock it threw "resource deadlock would occur" at the first input after Add.
@@ -296,6 +334,7 @@ namespace bozo::app
         ImGui_ImplOpenGL3_NewFrame();
         m.quietGamepads();
         ImGui_ImplSDL3_NewFrame();
+        m.settleSticks();
         ImGui::NewFrame();
         if (m.settings)
             m.drawSettings();
@@ -317,6 +356,7 @@ namespace bozo::app
         ImGui_ImplOpenGL3_NewFrame();
         m.quietGamepads();
         ImGui_ImplSDL3_NewFrame();
+        m.settleSticks();
         ImGui::NewFrame();
         if (content)
             content();
@@ -903,11 +943,11 @@ namespace bozo::app
         }
 
         // A player's choice in words: "Automatic: Nintendo Switch Pro Controller", "2: DualSense Wireless Controller",
-        // "3: not connected"; "Automatic: Keyboard" for player 1, whose keys always work, with no gamepad.
+        // "3: not connected"; "Automatic: Keyboard & mouse" for player 1, whose keys always work, with no gamepad.
         std::string padChoiceName(int player, int chosen, const std::vector<ConnectedPad> &pads, bool keyboard)
         {
             const std::string pad = playerHasPad(player, chosen, pads) ? pads[static_cast<size_t>(chosen >= 0 ? chosen : player)].name
-                                  : player == 0 && keyboard            ? "Keyboard"
+                                  : player == 0 && keyboard            ? "Keyboard & mouse"
                                                                        : "none connected";
             if (chosen < 0)
                 return "Automatic: " + pad;
@@ -1015,7 +1055,7 @@ namespace bozo::app
             const int shownPad = chosen[static_cast<size_t>(shownPlayer)] < 0 ? shownPlayer : chosen[static_cast<size_t>(shownPlayer)];
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted("Connected:");
-            device(-1, "Keyboard", keyboard ? "player 1" : "not connected", keyboard, keyboard ? 0 : -1, keys);
+            device(-1, "Keyboard & mouse", keyboard ? "player 1" : "not connected", keyboard, keyboard ? 0 : -1, keys);
             for (int i = 0; i < static_cast<int>(pads.size()); ++i)
             {
                 const std::string users = padUsers(i);
@@ -1034,7 +1074,7 @@ namespace bozo::app
             ImGui::TextDisabled("(controller %d plugged in%s)", player + 1,
                                 player < static_cast<int>(pads.size()) ? (": " + pads[static_cast<size_t>(player)].name).c_str() : ", none now");
             ImGui::Separator();
-            ImGui::TextUnformatted("Keyboard");
+            ImGui::TextUnformatted("Keyboard & mouse");
             ImGui::SameLine();
             ImGui::TextDisabled("%s", !keyboard ? "not connected" : player == 0 ? "connected - always on for player 1" : "connected - player 1's only");
             if (pads.empty())
@@ -1111,8 +1151,54 @@ namespace bozo::app
             ImGui::SameLine();
             ImGui::TextDisabled("%s", rumbleStatus.c_str());
         }
+        // One device's bindings at a time, the one shown above: the keyboard's (with the mouse's) or the gamepad's.
+        const bool keys = keysShown();
+        if (keys)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            bool locked = config.mouse.capture;
+            if (ImGui::Checkbox("Lock mouse (right stick)", &locked))
+                input::lockMouse(config, locked);
+            ImGui::SetItemTooltip("While you play, the cursor is hidden and held in the window and the mouse moves the right stick.\n"
+                                  "F2 or Alt+Tab gives the cursor back.");
+            ImGui::BeginDisabled(!locked);
+            ImGui::SameLine(0.0f, 30.0f * unit);
+            ImGui::SetNextItemWidth(180.0f * unit);
+            ImGui::SliderFloat("Mouse sensitivity", &config.mouse.sensitivity, 0.1f, 5.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("How far the camera turns as the mouse moves: 1 is the usual, 2 twice as far.\nCtrl and a click types a number.");
+            ImGui::SameLine(0.0f, 30.0f * unit);
+            ImGui::Checkbox("Invert up and down", &config.mouse.invertY);
+            ImGui::EndDisabled();
+        }
+        if (keys && controlsPlayer == 0)
+        {
+            ImGui::SameLine(0.0f, 30.0f * unit);
+            if (ImGui::Button("Default keys"))
+                input::resetKeyboard();
+            ImGui::SetItemTooltip("The keyboard and mouse as they came; the gamepad's buttons stay yours. Save keeps it.");
+        }
+        else if (!pads.empty())
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            ImGui::SetNextItemWidth(180.0f * unit);
+            ImGui::SliderInt("Stick dead zone", &profile.deadZone, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("How far a stick moves before it counts. More if the character or a menu moves by itself.");
+            ImGui::SameLine(0.0f, 30.0f * unit);
+            ImGui::SetNextItemWidth(180.0f * unit);
+            ImGui::SliderInt("Full push at", &profile.fullPush, 60, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("How far counts as all the way. Less if a run drops to a walk by itself.");
+        }
         const auto shortBinding = [](std::string text)
         {
+            static const std::pair<const char *, const char *> kMouse[] = {
+                {"mousemove:X-", "Mouse left"}, {"mousemove:X+", "Mouse right"}, {"mousemove:Y-", "Mouse up"}, {"mousemove:Y+", "Mouse down"},
+                {"mouse:LEFT", "Left click"}, {"mouse:RIGHT", "Right click"}, {"mouse:MIDDLE", "Middle click"},
+                {"wheel:UP", "Wheel up"}, {"wheel:DOWN", "Wheel down"}};
+            for (const auto &[from, to] : kMouse)
+                if (text == from)
+                    return std::string(to);
+            if (text.rfind("mouse:", 0) == 0)
+                text = "mouse " + text.substr(6);
             if (const size_t colon = text.find(':'); colon != std::string::npos && colon < 6)
                 text.erase(0, colon + 1);
             std::replace(text.begin(), text.end(), '_', ' ');
@@ -1133,13 +1219,17 @@ namespace bozo::app
         };
         // An unknown gamepad's buttons by their PlayStation names.
         const PadStyle boxStyle = style == PadStyle::Unknown ? PadStyle::PlayStation : style;
-        // One device's bindings at a time, the one shown above: the keyboard's (with the mouse's) or the gamepad's.
-        const bool keys = keysShown();
         const bool there = keys || playerHasPad(controlsPlayer, chosen[static_cast<size_t>(controlsPlayer)], pads);
-        const auto ofDevice = [&](const input::Binding &b) { return there && isPadBinding(b) != keys; };
+        // The mouse's movement only while the mouse is locked: it does nothing otherwise.
+        const bool mouseLocked = config.mouse.capture;
+        const auto ofDevice = [&](const input::Binding &b)
+        { return there && isPadBinding(b) != keys && (mouseLocked || b.source != input::Source::MouseMove); };
         // The selected button in one row above the drawing: its bindings (click one to remove it), Add and Clear.
         ImGui::AlignTextToFramePadding();
-        ImGui::Text("%s:", input::actionLabel(selectedAction));
+        if (const char *use = input::actionUse(selectedAction))
+            ImGui::Text("%s (%s):", use, input::actionLabel(selectedAction));
+        else
+            ImGui::Text("%s:", input::actionLabel(selectedAction));
         {
             std::lock_guard<std::mutex> lock(mutex);
             std::vector<input::Binding> &list = profile.actions[selectedAction];
@@ -1171,12 +1261,14 @@ namespace bozo::app
             }
         }
         ImGui::SameLine(0.0f, 20.0f * unit);
+        bindingCancel = {};
         if (bindingAction == selectedAction)
         {
             if (ImGui::Button("Cancel"))
                 bindingAction = -1;
+            bindingCancel = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             ImGui::SameLine();
-            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f), "%s", bindingKeys ? "Press a key, or use the mouse over the game."
+            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f), "%s", bindingKeys ? "Press a key, click a mouse button or turn the wheel."
                                                                                 : "Press a button, or push a stick or trigger.");
         }
         else
@@ -1193,6 +1285,37 @@ namespace bozo::app
                 std::lock_guard<std::mutex> lock(mutex);
                 std::vector<input::Binding> &list = profile.actions[selectedAction];
                 list.erase(std::remove_if(list.begin(), list.end(), ofDevice), list.end());
+            }
+            if (keys)
+            {
+                // The mouse's inputs by name: its movement cannot be pressed.
+                ImGui::SameLine();
+                if (ImGui::Button("Mouse..."))
+                    ImGui::OpenPopup("mouse-inputs");
+                if (ImGui::BeginPopup("mouse-inputs"))
+                {
+                    using input::Source;
+                    static const input::Binding kInputs[] = {
+                        {Source::MouseMove, 0, -1}, {Source::MouseMove, 0, 1}, {Source::MouseMove, 1, -1}, {Source::MouseMove, 1, 1},
+                        {Source::MouseButton, SDL_BUTTON_LEFT, 1}, {Source::MouseButton, SDL_BUTTON_RIGHT, 1},
+                        {Source::MouseButton, SDL_BUTTON_MIDDLE, 1}, {Source::MouseWheel, 0, 1}, {Source::MouseWheel, 0, -1}};
+                    std::lock_guard<std::mutex> lock(mutex);
+                    std::vector<input::Binding> &list = profile.actions[selectedAction];
+                    for (const input::Binding &b : kInputs)
+                    {
+                        const auto have = std::find(list.begin(), list.end(), b);
+                        const bool move = b.source == Source::MouseMove;
+                        if (ImGui::MenuItem(shortBinding(input::bindingName(b)).c_str(), move && !mouseLocked ? "Lock mouse first" : nullptr,
+                                            have != list.end(), !move || mouseLocked))
+                        {
+                            if (have != list.end())
+                                list.erase(have);
+                            else
+                                list.push_back(b);
+                        }
+                    }
+                    ImGui::EndPopup();
+                }
             }
             ImGui::EndDisabled();
             ImGui::SameLine(0.0f, 20.0f * unit);
@@ -1484,9 +1607,10 @@ namespace bozo::app
                 for (const input::Binding &b : list)
                     if (ofDevice(b))
                     {
-                        if (count++ == 0)
+                        // The locked mouse's movement before the keys: it is what moves the stick then.
+                        if (count++ == 0 || b.source == input::Source::MouseMove)
                             first = shortBinding(input::bindingLabel(b, boxStyle));
-                        all += (all.empty() ? "" : "\n") + input::bindingLabel(b, boxStyle);
+                        all += (all.empty() ? "" : "\n") + shortBinding(input::bindingLabel(b, boxStyle));
                     }
                 if (hovered && count)
                     ImGui::SetTooltip("%s", all.c_str());
@@ -1498,12 +1622,17 @@ namespace bozo::app
             draw->AddRectFilled(b0, b1, selected ? accent : hovered ? hover : box, 5.0f * unit);
             draw->AddRect(b0, b1, selected ? IM_COL32(255, 255, 255, 200) : boxEdge, 5.0f * unit, 0, (selected ? 2.0f : 1.0f) * unit);
             draw->PushClipRect(ImVec2(b0.x + 3.0f * unit, b0.y), ImVec2(b1.x - 3.0f * unit, b1.y), true);
-            const std::string label = shortName(spot.action);
+            // With the keyboard shown, what the key does in the game where the port says it.
+            const char *use = keys ? input::actionUse(spot.action) : nullptr;
+            const std::string label = use ? use : shortName(spot.action);
             const char *name = label.c_str();
-            const float nameW = ImGui::CalcTextSize(name).x, fullW = ImGui::CalcTextSize(first.c_str()).x;
+            const float nameFit = std::clamp((boxW - 8.0f * unit) / std::max(ImGui::CalcTextSize(name).x, 1.0f), 0.6f, 1.0f);
+            const float nameW = ImGui::CalcTextSize(name).x * nameFit, fullW = ImGui::CalcTextSize(first.c_str()).x;
             // A long binding (D-pad Right, LEFT SHIFT) is drawn smaller to fit its box.
             const float fit = std::clamp((boxW - 8.0f * unit) / std::max(fullW, 1.0f), 0.6f, 1.0f), firstW = fullW * fit;
-            draw->AddText(ImVec2(std::max(b0.x + 4.0f * unit, c.x - nameW * 0.5f), b0.y + 4.0f * unit), IM_COL32(255, 255, 255, 255), name);
+            draw->AddText(ImGui::GetFont(), ImGui::GetFontSize() * nameFit,
+                          ImVec2(std::max(b0.x + 4.0f * unit, c.x - nameW * 0.5f), b0.y + 4.0f * unit + ImGui::GetFontSize() * (1.0f - nameFit) * 0.5f),
+                          IM_COL32(255, 255, 255, 255), name);
             draw->AddText(ImGui::GetFont(), ImGui::GetFontSize() * fit,
                           ImVec2(std::max(b0.x + 4.0f * unit, c.x - firstW * 0.5f), b0.y + 4.0f * unit + lineHeight + ImGui::GetFontSize() * (1.0f - fit) * 0.5f),
                           count || bindingAction == spot.action ? IM_COL32(200, 215, 240, 255) : IM_COL32(140, 145, 155, 255),
@@ -1529,16 +1658,6 @@ namespace bozo::app
             ImGui::PopID();
         }
 
-        ImGui::SeparatorText("Mouse");
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            ImGui::SetNextItemWidth(200.0f * unit);
-            ImGui::SliderFloat("Sensitivity", &config.mouse.sensitivity, 0.1f, 5.0f, "%.2f");
-            ImGui::SameLine();
-            ImGui::Checkbox("Invert Y", &config.mouse.invertY);
-            ImGui::SameLine();
-            ImGui::Checkbox("Capture the cursor while playing", &config.mouse.capture);
-        }
         ImGui::Separator();
         static std::string s_status;
         if (ImGui::Button("Save"))

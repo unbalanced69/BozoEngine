@@ -18,6 +18,7 @@
 // The host's devices reach the game only while the window has the focus (PS2X_INPUT_BACKGROUND=1: always).
 #pragma once
 
+#include "bozo/app/recomp_launcher.h"
 #include "bozo/libs/pad.h"
 
 #include <cstdint>
@@ -51,6 +52,19 @@ namespace bozo::app
         // Window thread, after update: the window's actions the players' bindings hold (input::windowActions, every
         // player's together; the gamepads' even while they are held from the game).
         uint32_t windowActions() const;
+        // Any thread: whether player 1's gamepad was the last device used (a button, a stick or a trigger pushed), not the keyboard or the
+        // mouse (a bound key, a click, the wheel, the locked mouse moved); and that gamepad's make. At first the gamepad when
+        // one is connected.
+        bool lastWasGamepad() const;
+        PadStyle lastPadStyle() const;
+        // Any thread: how far round the locked mouse went in circles since the last call, in radians, clockwise positive
+        // (input::MouseSpin), for a host's scene that turns something. The movement reaches the bindings all the same.
+        float takeMouseSpin();
+        // Any thread: the locked mouse's movement since the last call as the right stick's bindings have it (input::mouseLook),
+        // in pixels times the sensitivity, and whether the host turns the camera by it now (`looks`): the mouse then does not
+        // push the stick, whose fastest would hold it back.
+        void takeMouseLook(float &right, float &down);
+        void setMouseLooks(bool looks);
         // Game thread.
         void read(uint32_t frame, int player, libs::PadInputState &out) override;
         void rumble(int player, bool small, uint8_t large) override;

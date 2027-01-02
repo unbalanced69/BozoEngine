@@ -8,6 +8,7 @@
 
 #include "bozo/app/app.h"
 #include "bozo/app/input_bindings.h"
+#include "bozo/app/mouse_stick.h"
 
 #include <SDL3/SDL.h>
 
@@ -19,6 +20,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace bozo::app
@@ -29,6 +31,31 @@ namespace bozo::app
         {
             const char *v = std::getenv(name);
             return v && v[0] == '1';
+        }
+
+        // PS2X_MOUSE_MOVE=<x>,<y>@<from>-<to>[;...]: the mouse moved at that many pixels a second between those seconds from
+        // the start, as if locked (scripted checks; the PC's own mouse is left alone).
+        struct MouseSpan
+        {
+            float x = 0.0f, y = 0.0f, from = 0.0f, to = 0.0f;
+        };
+        const std::vector<MouseSpan> &mouseSpans()
+        {
+            static const std::vector<MouseSpan> s_spans = []
+            {
+                std::vector<MouseSpan> spans;
+                const char *text = std::getenv("PS2X_MOUSE_MOVE");
+                for (std::string rest = text ? text : ""; !rest.empty();)
+                {
+                    const size_t end = std::min(rest.find(';'), rest.size());
+                    MouseSpan span;
+                    if (std::sscanf(rest.substr(0, end).c_str(), "%f,%f@%f-%f", &span.x, &span.y, &span.from, &span.to) == 4)
+                        spans.push_back(span);
+                    rest.erase(0, end + 1);
+                }
+                return spans;
+            }();
+            return s_spans;
         }
     }
 
@@ -43,10 +70,14 @@ namespace bozo::app
         bool listChanged = true;
         bool enumerated = false; // the gamepads connected before the first update opened
 
-        // The mouse: motion since the last update, smoothed speed, the wheel's last notch.
-        float dx = 0.0f, dy = 0.0f, speedX = 0.0f, speedY = 0.0f;
+        // The mouse: motion since the last update, as sticks; the wheel's last notch.
+        float dx = 0.0f, dy = 0.0f;
+        input::MouseStick stickX, stickY;
+        input::MouseSpin spin;
+        float spinning = 0.0f; // radians since the last update
+        uint64_t movedAt = 0; // SDL_GetTicksNS at the last update
         uint64_t wheelUpUntil = 0, wheelDownUntil = 0; // SDL_GetTicks
-        bool captured = false;
+        SDL_WindowID captured = 0; // the window the mouse is locked in
 
         // The last update's devices and gamepads (window thread), for the polls until the next.
         input::Devices polledDevices;
@@ -54,6 +85,9 @@ namespace bozo::app
 
         // What the game reads (game thread), written each update and poll (window thread).
         std::mutex mutex;
+        float lookX = 0.0f, lookY = 0.0f; // the locked mouse's movement not yet taken (takeMouseLook)
+        std::atomic<bool> looks{false};  // the host turns the camera by it (setMouseLooks)
+        float spun = 0.0f; // how far round the locked mouse went, not yet taken (takeMouseSpin)
         std::array<libs::PadInputState, input::kPlayers> states{};
 
         // The rumble the game asks for, per player: small << 8 | large; what was sent, and when.
@@ -61,6 +95,27 @@ namespace bozo::app
         std::array<uint32_t, input::kPlayers> sent{};
         std::array<uint64_t, input::kPlayers> sentAt{};
         std::array<SDL_Gamepad *, input::kPlayers> rumbling{};
+        // The device used last (lastWasGamepad, lastPadStyle).
+        std::atomic<bool> lastGamepad{false};
+        std::atomic<PadStyle> lastStyle{PadStyle::Unknown};
+        SDL_JoystickID lastUsed = 0; // window thread
+        void used(SDL_JoystickID gamepad)
+        {
+            // Player 1's only: another player's, or one no player has, does not change what player 1 is shown.
+            const input::Config &config = input::config(); // loads it at first, under the lock
+            int chosen;
+            {
+                std::lock_guard<std::mutex> lock(input::configMutex());
+                chosen = config.players[0].gamepad;
+            }
+            SDL_Gamepad *g = gamepadOf(0, chosen);
+            if (!g || SDL_GetGamepadID(g) != gamepad)
+                return;
+            lastUsed = gamepad;
+            lastStyle.store(input::padStyleOf(gamepad), std::memory_order_relaxed);
+            lastGamepad.store(true, std::memory_order_relaxed);
+        }
+
         bool rumbleOn = true;
         bool background = false;
         // The settings window's hold (DevicePad::setHeld): the keyboard / the mouse kept from the game.
@@ -156,6 +211,7 @@ namespace bozo::app
                         m.gamepads[static_cast<size_t>(place)] = g;
                         m.ids[static_cast<size_t>(place)] = event.gdevice.which;
                         m.listChanged = true;
+                        m.used(event.gdevice.which);
                     }
                     else
                         std::fprintf(stderr, "[pad] a gamepad could not be opened: %s\n", SDL_GetError());
@@ -174,13 +230,34 @@ namespace bozo::app
                     SDL_CloseGamepad(m.gamepads[static_cast<size_t>(place)]);
                     m.gamepads[static_cast<size_t>(place)] = nullptr;
                     m.listChanged = true;
+                    if (m.lastUsed == event.gdevice.which)
+                        m.lastGamepad.store(false, std::memory_order_relaxed);
                 }
             break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            m.used(event.gbutton.which);
+            break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            if (std::abs(static_cast<int>(event.gaxis.value)) > 16000) // pushed, not drifting
+                m.used(event.gaxis.which);
+            break;
+        case SDL_EVENT_KEY_DOWN:
+            if (input::keyBound(event.key.scancode)) // not the window's own (F2, Alt+Enter)
+                m.lastGamepad.store(false, std::memory_order_relaxed);
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            m.lastGamepad.store(false, std::memory_order_relaxed);
+            break;
         case SDL_EVENT_MOUSE_MOTION:
+            if (m.captured && std::abs(event.motion.xrel) + std::abs(event.motion.yrel) > 8.0f) // moved, not knocked
+                m.lastGamepad.store(false, std::memory_order_relaxed);
+            if (m.captured)
+                m.spinning += m.spin.step(event.motion.xrel, event.motion.yrel);
             m.dx += event.motion.xrel;
             m.dy += event.motion.yrel;
             break;
         case SDL_EVENT_MOUSE_WHEEL:
+            m.lastGamepad.store(false, std::memory_order_relaxed);
             // A wheel notch holds its binding pressed for a moment (the game polls the pad at its own pace).
             if (event.wheel.y > 0.0f)
                 m.wheelUpUntil = SDL_GetTicks() + 120;
@@ -202,6 +279,25 @@ namespace bozo::app
     void DevicePad::holdMouse(bool held) { impl_->hostMouse.store(held, std::memory_order_relaxed); }
 
     bool DevicePad::settingsHoldMouse() const { return impl_->heldMouse; }
+
+    bool DevicePad::lastWasGamepad() const { return impl_->lastGamepad.load(std::memory_order_relaxed); }
+
+    PadStyle DevicePad::lastPadStyle() const { return impl_->lastStyle.load(std::memory_order_relaxed); }
+
+    void DevicePad::takeMouseLook(float &right, float &down)
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        right = std::exchange(impl_->lookX, 0.0f);
+        down = std::exchange(impl_->lookY, 0.0f);
+    }
+
+    void DevicePad::setMouseLooks(bool looks) { impl_->looks.store(looks, std::memory_order_relaxed); }
+
+    float DevicePad::takeMouseSpin()
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        return std::exchange(impl_->spun, 0.0f);
+    }
 
     uint32_t DevicePad::windowActions() const { return impl_->windowActions; }
 
@@ -246,20 +342,49 @@ namespace bozo::app
             }
         }
 
-        // Cursor capture while playing: the motion is then unbounded (no screen edge), and the cursor hidden.
+        // The mouse locked while playing: the motion is then unbounded (no screen edge), and the cursor hidden. The window
+        // it was locked in is the one released, focused or not: else it took the mouse again behind the settings.
         const bool heldMouse = m.heldMouse || m.hostMouse.load(std::memory_order_relaxed);
         const bool capture = mouse.capture && focused && !heldMouse;
-        if (capture != m.captured)
+        if (capture != (m.captured != 0))
         {
-            if (SDL_Window *w = SDL_GetKeyboardFocus())
-                SDL_SetWindowRelativeMouseMode(w, capture);
-            m.captured = capture;
+            SDL_Window *w = capture ? SDL_GetKeyboardFocus() : SDL_GetWindowFromID(m.captured);
+            if (w && !SDL_SetWindowRelativeMouseMode(w, capture))
+                std::fprintf(stderr, "[pad] the mouse could not be %s: %s\n", capture ? "locked" : "released", SDL_GetError());
+            else if (w)
+                std::fprintf(stderr, "[pad] mouse %s\n", capture ? "locked" : "released");
+            m.captured = capture && w ? SDL_GetWindowID(w) : 0;
+            m.dx = m.dy = 0.0f;
+            m.stickX.reset();
+            m.stickY.reset();
         }
-        // Mouse speed (pixels a loop, smoothed over a few) as stick deflection.
-        m.speedX = m.speedX * 0.5f + m.dx * 0.5f;
-        m.speedY = m.speedY * 0.5f + m.dy * 0.5f;
+        const uint64_t movedNow = SDL_GetTicksNS();
+        const float elapsed = static_cast<float>(movedNow - (m.movedAt ? m.movedAt : movedNow)) * 1e-9f;
+        m.movedAt = movedNow;
+        bool scripted = false;
+        for (const MouseSpan &span : mouseSpans())
+        {
+            scripted = true;
+            if (const float at = static_cast<float>(movedNow) * 1e-9f; at >= span.from && at < span.to)
+            {
+                m.dx += span.x * elapsed, m.dy += span.y * elapsed;
+                m.spinning += m.spin.step(span.x * elapsed, span.y * elapsed);
+            }
+        }
+        const bool locked = m.captured != 0 || scripted;
+        const float pushX = m.stickX.step(locked ? m.dx * mouse.sensitivity : 0.0f, elapsed);
+        const float pushY = m.stickY.step(locked ? m.dy * mouse.sensitivity * (mouse.invertY ? -1.0f : 1.0f) : 0.0f, elapsed);
+        if (locked && allowed && !heldMouse)
+        {
+            float lookX = 0.0f, lookY = 0.0f;
+            input::mouseLook(m.dx * mouse.sensitivity, m.dy * mouse.sensitivity * (mouse.invertY ? -1.0f : 1.0f), lookX, lookY);
+            std::lock_guard<std::mutex> lock(m.mutex);
+            m.spun += m.spinning;
+            m.lookX += lookX;
+            m.lookY += lookY;
+        }
+        m.spinning = 0.0f;
         m.dx = m.dy = 0.0f;
-        const float scale = mouse.sensitivity / 10.0f;
 
         input::Devices devices;
         int keyCount = 0;
@@ -273,11 +398,12 @@ namespace bozo::app
         if (allowed && !heldMouse)
         {
             devices.mouseButtons = SDL_GetMouseState(nullptr, nullptr);
-            devices.mouseX = std::clamp(m.speedX * scale, -1.0f, 1.0f);
-            devices.mouseY = std::clamp(m.speedY * scale * (mouse.invertY ? -1.0f : 1.0f), -1.0f, 1.0f);
+            devices.mouseX = locked ? pushX : 0.0f;
+            devices.mouseY = locked ? pushY : 0.0f;
             devices.wheelUp = now < m.wheelUpUntil;
             devices.wheelDown = now < m.wheelDownUntil;
         }
+        devices.mouseLooks = m.looks.load(std::memory_order_relaxed);
 
         std::array<libs::PadInputState, input::kPlayers> states{};
         std::array<SDL_Gamepad *, input::kPlayers> pads{};
@@ -340,7 +466,7 @@ namespace bozo::app
         if (!m.enumerated || !(focused || m.background))
             return;
         SDL_PumpEvents(); // SDL's keyboard and gamepad states follow; the events wait for the window's loop
-        input::Devices devices = m.polledDevices; // the mouse's stick stays: its speed is counted a loop
+        input::Devices devices = m.polledDevices; // the mouse's stick stays: its movement is counted a loop
         if (devices.keys)
             devices.keys = SDL_GetKeyboardState(&devices.keyCount);
         std::array<libs::PadInputState, input::kPlayers> states{};

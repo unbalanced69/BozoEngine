@@ -859,6 +859,10 @@ def engine_names(root):
     return names
 
 
+# Matches made from likeness, not from the same code: a reviewed name at another address wins over them.
+FUZZY = ("string", "layout", "calls")
+
+
 def load_reviewed(path):
     out = []
     with open(path) as f:
@@ -945,6 +949,10 @@ def main(argv):
             taken = mt.named.get(addr)
             if taken and taken[0] != name:
                 raise SystemExit(f"{path}: 0x{addr:x} is {taken[0]} by its {taken[1]} match, not {name}")
+            matched = mt.by_name.get(name)
+            if matched not in (None, addr) and mt.named[matched][1] in FUZZY:
+                print(f"{path}: {name} is 0x{addr:x} (reviewed), not 0x{matched:x} (its {mt.named[matched][1]} match)")
+                del mt.named[matched], mt.by_name[name]
             if name in mt.by_name and mt.by_name[name] != addr:
                 raise SystemExit(f"{path}: {name} is 0x{mt.by_name[name]:x} by its match, not 0x{addr:x}")
             if not taken:

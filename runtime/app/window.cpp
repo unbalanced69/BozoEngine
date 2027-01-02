@@ -474,6 +474,7 @@ namespace bozo::app
         static const bool keepCursor = [] { const char *v = std::getenv("PS2X_KEEP_CURSOR"); return v && *v == '1'; }();
         Clock::time_point cursorMoved = start;
         bool cursorHidden = false;
+        Clock::time_point escapeAt{}; // the last Escape (Identity::escapeQuits: the second one closes)
         uint32_t windowActions = 0; // the window's actions held at the last pad update (input::windowActions)
         while (!quit)
         {
@@ -498,6 +499,23 @@ namespace bozo::app
                         loadState(stateSlot());
                     else if (event.key.scancode == SDL_SCANCODE_PAUSE)
                         togglePause();
+                    else if (event.key.scancode == SDL_SCANCODE_ESCAPE && identity().escapeQuits)
+                    {
+                        if (panel.settingsOpen())
+                        {
+                            if (!panel.holdsKeyboard()) // else a binding being chosen, or a field's
+                                panel.toggleSettings();
+                        }
+                        else if (input::keyBound(SDL_SCANCODE_ESCAPE))
+                            escapeAt = {}; // the game's (a pause menu opened and closed again is not a quit)
+                        else if (escapeAt != Clock::time_point{} && Clock::now() - escapeAt < std::chrono::seconds(3))
+                            quit = true;
+                        else
+                        {
+                            escapeAt = Clock::now();
+                            notify("Press Esc again to quit");
+                        }
+                    }
                     else if (event.key.scancode == SDL_SCANCODE_F10)
                         frameAdvance();
                     else if (event.key.scancode == SDL_SCANCODE_F6 && game.saveState)
@@ -522,13 +540,14 @@ namespace bozo::app
             // settings window's gamepad navigation): a virtual SDL gamepad, attached at the start, presses each button
             // (SDL's names: guide, a, b, dpdown, touchpad, ...; or input.ini's: MIDDLE, RIGHT_FACE_LEFT, ...) for 0.15 s
             // at that second from the start. A hidden window has no focus: with PS2X_INPUT_BACKGROUND=1 the devices are
-            // read anyway.
+            // read anyway. "key C" for a button: that key of the keyboard (SDL's name) instead, as an event.
             {
                 struct Press
                 {
                     double at;
                     SDL_GamepadButton button;
                     int stage; // 0 waiting, 1 down, 2 done
+                    SDL_Scancode key = SDL_SCANCODE_UNKNOWN;
                 };
                 static std::vector<Press> s_presses;
                 static SDL_Joystick *s_virtual = nullptr;
@@ -543,6 +562,11 @@ namespace bozo::app
                         const size_t colon = step.find(':');
                         const std::string name = colon == std::string::npos ? std::string() : step.substr(colon + 1);
                         SDL_GamepadButton button = name.empty() ? SDL_GAMEPAD_BUTTON_INVALID : SDL_GetGamepadButtonFromString(name.c_str());
+                        if (name.rfind("key ", 0) == 0)
+                        {
+                            s_presses.push_back({std::atof(step.c_str()), button, 0, SDL_GetScancodeFromName(name.c_str() + 4)});
+                            continue;
+                        }
                         input::Binding binding; // or input.ini's name (RIGHT_FACE_LEFT, MIDDLE, ...)
                         if (button == SDL_GAMEPAD_BUTTON_INVALID && !name.empty() && input::parseBinding("pad:" + name, binding) &&
                             binding.source == input::Source::GamepadButton && binding.code < SDL_GAMEPAD_BUTTON_COUNT)
@@ -560,6 +584,13 @@ namespace bozo::app
                     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
                     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
                     desc.name = "Virtual gamepad (PS2X_VIRTUAL_PAD)";
+                    // PS2X_VIRTUAL_PAD_TYPE=xbox, ps5 or switch: known as one of those.
+                    if (const char *type = std::getenv("PS2X_VIRTUAL_PAD_TYPE"); type && *type)
+                    {
+                        const std::string kind = type;
+                        desc.vendor_id = kind == "switch" ? 0x057E : kind == "ps5" ? 0x054C : 0x045E;
+                        desc.product_id = kind == "switch" ? 0x2009 : kind == "ps5" ? 0x0CE6 : 0x02EA;
+                    }
                     const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
                     s_virtual = id ? SDL_OpenJoystick(id) : nullptr;
                     std::fprintf(stderr, "[window] virtual gamepad %s\n", s_virtual ? "attached" : SDL_GetError());
@@ -569,7 +600,21 @@ namespace bozo::app
                 {
                     const double at = seconds(start, Clock::now());
                     for (Press &p : s_presses)
-                        if (p.stage == 0 && at >= p.at)
+                        if (p.key != SDL_SCANCODE_UNKNOWN)
+                        {
+                            if (p.stage == 2 || at < p.at + (p.stage ? 0.15 : 0.0))
+                                continue;
+                            SDL_Event e{};
+                            e.type = p.stage ? SDL_EVENT_KEY_UP : SDL_EVENT_KEY_DOWN;
+                            e.key.windowID = SDL_GetWindowID(window);
+                            e.key.scancode = p.key;
+                            e.key.key = SDL_GetKeyFromScancode(p.key, SDL_KMOD_NONE, false);
+                            e.key.down = p.stage == 0;
+                            SDL_PushEvent(&e);
+                            if (++p.stage == 1)
+                                std::fprintf(stderr, "[window] virtual key: %s\n", SDL_GetScancodeName(p.key));
+                        }
+                        else if (p.stage == 0 && at >= p.at)
                         {
                             SDL_SetJoystickVirtualButton(s_virtual, p.button, true);
                             p.stage = 1;

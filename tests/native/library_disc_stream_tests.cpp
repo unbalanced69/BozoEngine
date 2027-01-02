@@ -51,6 +51,12 @@ int main(){try{
         check(call(e,seekCall,5)==1 && call(e,readCall,1,buffer,0,error)==1 && same(e,buffer,iso,5,1),"a seek moves it");
         check(call(e,seekCall,30)==1 && call(e,readCall,4,buffer,0,error)==2 && same(e,buffer,iso,30,2),"cut at the disc's end");
         check(call(e,readCall,1,buffer,0,error)==0 && e.r32(error)==0x30,"past the end: an error");
+        // Data laid over the disc (DiscImage::addData) streams from its own sectors, and ends with them.
+        std::vector<uint8_t> laid(2*2048);for(size_t i=0;i<laid.size();++i)laid[i]=uint8_t(i*7+3);
+        const uint32_t first=libraries.cd.disc.addData(laid);bool equal=true;
+        check(first==32 && call(e,startCall,first,mode)==1 && call(e,readCall,4,buffer,0,error)==2 && e.r32(error)==0,"laid data streams");
+        for(uint32_t i=0;i<laid.size();++i)equal=equal && e.r8(buffer+i)==laid[i];
+        check(equal && call(e,readCall,1,buffer,0,error)==0 && e.r32(error)==0x30,"the laid data's bytes and end");
         check(call(e,stopCall)==1 && call(e,statCall)==0 && call(e,readCall,1,buffer,0,error)==0,"stopped");
         e.cpu.gpr[2]=1;e.cpu.pc=ret;
     });

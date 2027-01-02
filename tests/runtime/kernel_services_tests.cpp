@@ -114,6 +114,22 @@ int main()
         return 8;
     if (bozo::ee::kernelCallByName("_InitSys") != bozo::ee::KernelCall::InitSys)
         return 9;
+    // Count goes on from what the game writes to it.
+    d.cop0Write(&ctx, &d.runtime(), 9, 1000);
+    if (d.cop0Read(&ctx, &d.runtime(), 9) != 1000)
+        return 19;
+    d.setNow(&ctx, d.cycle() + 50);
+    if (d.cop0Read(&ctx, &d.runtime(), 9) != 1050)
+        return 20;
+    d.cop0Write(&ctx, &d.runtime(), 9, static_cast<uint32_t>(d.cycle()));
+    // InitThread: the caller has priority 1 from then on.
+    d.bindKernelCall(0x300010, bozo::ee::KernelCall::InitThread);
+    bozo_call_indirect(d.runtime().memory.ram(), &ctx, &d.runtime(), 0x300010);
+    if (ctx.r[2].sw[0] != 1 || call(0, 0x200000) != 1)
+        return 17;
+    std::memcpy(words, d.runtime().memory.ram() + 0x200000, sizeof(words));
+    if (words[6] != 1)
+        return 18;
     if (d.cop0Read(&ctx, &d.runtime(), 9) != static_cast<uint32_t>(d.cycle()))
         return 16;
     return 0;

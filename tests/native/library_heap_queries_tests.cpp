@@ -16,7 +16,7 @@ struct TestHost:bozo::ee::Host {
     void ioWrite(bozo::ee::Dispatcher &,R5900Context *,uint32_t,uint32_t,const uint64_t[2])override{throw std::runtime_error("unexpected device write");}
     void fault(bozo::ee::Dispatcher &,R5900Context *,const std::string &s)override{throw std::runtime_error(s);}
 };
-constexpr uint32_t entry=0xc000,allocCall=0xc300,freeCall=0xc308,largestCall=0xc310,totalCall=0xc318,otherDataCall=0xc320,
+constexpr uint32_t entry=0xc000,allocCall=0xc300,freeCall=0xc308,largestCall=0xc310,totalCall=0xc318,otherDataCall=0xc320,memSizeCall=0xc328,
     receive=0xc200,buffer=0xc100,heapStart=0x10000,heapEnd=0x180000;
 void unused(Env &){throw std::runtime_error("unbound fixture entry");}
 const Entry entries[]={{entry,unused}};
@@ -31,11 +31,12 @@ struct Fixture {
         eeHost.libraries.attach(dispatcher);
         Image image{"heap-queries",1,0xc000,entry,0x12340,std::vector<uint8_t>(0x400)};
         image.imports={{allocCall,"sysmem",4},{freeCall,"sysmem",5},{largestCall,"sysmem",7},{totalCall,"sysmem",8},
-            {otherDataCall,"sifcmd",23}};
+            {otherDataCall,"sifcmd",23},{memSizeCall,"sysmem",6}};
         host.addImage(std::move(image));
         host.bindNative(entry,[this](Env &e){const auto ret=e.cpu.gpr[31];
             constexpr uint32_t whole=heapEnd-heapStart;
             check(call(e,largestCall)==whole && call(e,totalCall)==whole,"an empty heap is one free block");
+            check(call(e,memSizeCall)==0x200000,"the IOP has 2 MB");
             const uint32_t first=call(e,allocCall,0,0x1000),second=call(e,allocCall,0,0x2000);
             check(first && second,"two blocks allocated");
             check(call(e,freeCall,first)==0,"the first block released");

@@ -1119,6 +1119,22 @@ namespace itest
                     // acc = vf1 * vf0 = (0, 0, 0, 3); vf4 = acc + vf2 * Q
                     eqV(k, "vmaddq", c, 4, 0, 6, 0, 3);
                 });
+            add("vrinit / vrget / vrnext / vrxor: the random number register",
+                {vrinit(1, 2), vrget(XYZW, 2), vrnext(X, 3), vrnext(XYZW, 0), vrxor(1, 1), vrget(W, 4)},
+                [](Ctx &c, uint8_t *, Runtime &) {
+                    c.vu0_vf[1].u[1] = 0x3F800001u;
+                    c.vu0_vf[1].u[2] = 0xFF800010u; // only 23 bits are kept: 0x10
+                    setV(c, 3, 9, 9, 9, 9);
+                    setV(c, 4, 9, 9, 9, 9);
+                },
+                [](Checker &k, Ctx &c, uint8_t *, Runtime &) {
+                    k.eq("vrget x", c.vu0_vf[2].u[0], 0x3F800010u);
+                    k.eq("vrget w", c.vu0_vf[2].u[3], 0x3F800010u);
+                    k.eq("vrnext x", c.vu0_vf[3].u[0], 0x3F800021u); // 0x10 shifted, bit 4 into bit 0
+                    k.eq("vrnext y kept", c.vu0_vf[3].u[1], fbits(9.0f));
+                    // the step into vf0 still counts: 0x21 -> 0x42, ^ 1
+                    k.eq("vrxor", c.vu0_vf[4].u[3], 0x3F800043u);
+                });
             add("vitof0 / vftoi4", {vitof0(XYZW, 3, 1), vftoi4(XYZW, 4, 2)},
                 [](Ctx &c, uint8_t *, Runtime &) {
                     c.vu0_vf[1].u[0] = 3;

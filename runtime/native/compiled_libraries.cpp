@@ -68,6 +68,9 @@ namespace bozo::native::irx
             uint64_t due = 0;
             // An RPC request served on this task: its parked RpcLoop state, kept while the handler runs above it.
             bool serving = false, replied = false;
+            // A loop that never waits, below every other task (AUDVAG's command queue, priority 123): on the IOP it runs in
+            // the time the others leave. Found by runReady, which then gives it one short turn at a time.
+            bool background = false;
             NativeCpu parked{};
             uint32_t reply = 0;
         };
@@ -136,6 +139,7 @@ namespace bozo::native::irx
         bool readyAudioCompletions = false, deliveringReadyAudio = false, readyAudioAfterImports = false;
         bool workFreeClock = false; // (useWorkFreeClock: compiled work does not move the clock)
         uint64_t rootCallBudget = 1000000;
+        static constexpr uint64_t kBackgroundTurn = 1000; // instructions (Task::background)
         bool nativeDiscFiles = false, deliveringReadyDisc = false;
         uint64_t discRequestSerial = 0;
         std::set<uint64_t> discRequests; // Actual host read/copy invocations only.
@@ -353,6 +357,8 @@ namespace bozo::native::irx
         struct Environment final : Env
         {
             Impl &owner;
+            static constexpr uint64_t kExcludedOverrun = 1000000; // instructions past the budget, interrupts disabled
+            uint64_t overrun = 0, turnEnd = 0;
             Environment(Impl &o, NativeCpu &c) : Env(c), owner(o)
             {
                 ram = o.memory.data();
@@ -430,6 +436,23 @@ namespace bozo::native::irx
                         owner.deliverReadyDisc();
                     }
                     cpu.gpr[0] = 0;
+                    // A turn that ends with interrupts disabled goes on until they are enabled again: on the IOP nothing
+                    // takes the CPU from the task before that. A section that never ends still fails, below.
+                    // Once they are, the turn is over.
+                    if (overrun && owner.exclusions.empty())
+                    {
+                        budget = turnEnd;
+                        overrun = 0;
+                    }
+                    else if (expired() && !owner.exclusions.empty() && overrun < kExcludedOverrun &&
+                             !(owner.current && (owner.tasks.at(owner.current).waiting || owner.tasks.at(owner.current).done)))
+                    {
+                        if (!overrun)
+                            turnEnd = budget;
+                        constexpr uint64_t kStep = 64;
+                        overrun = executed - turnEnd + kStep;
+                        budget = executed + kStep;
+                    }
                     if (expired() || (owner.current &&
                                       (owner.tasks.at(owner.current).waiting || owner.tasks.at(owner.current).done)))
                     {
@@ -602,6 +625,8 @@ namespace bozo::native::irx
                         continue;
                     current = id;
                     Environment env(*this, task.cpu);
+                    if (task.background)
+                        env.budget = kBackgroundTurn;
                     if (env.call(task.cpu.pc, kReturn))
                     {
                         if (task.serving)
@@ -615,15 +640,33 @@ namespace bozo::native::irx
                         else
                             task.done = true;
                     }
+                    current = 0;
+                    if (task.background && !task.waiting && !task.done)
+                        continue; // still looping: its time is what the others leave, none of the clock's
                     if (!workFreeClock)
                         cycle += env.executed;
-                    current = 0;
                     ran = true;
                 }
                 if (!ran)
                     return;
             }
             {
+                Task *ready = nullptr;
+                size_t readyCount = 0;
+                for (auto &[id, task] : tasks)
+                    if (!task.done && !task.waiting)
+                    {
+                        ready = &task;
+                        ++readyCount;
+                    }
+                if (readyCount == 1 && std::all_of(tasks.begin(), tasks.end(), [&](const auto &entry) {
+                        return &entry.second == ready || entry.second.done || !entry.second.started ||
+                               entry.second.priority < ready->priority;
+                    }))
+                {
+                    ready->background = true;
+                    return;
+                }
                 std::string still;
                 for (const auto &[id, task] : tasks)
                     if (!task.done && !task.waiting)
@@ -635,9 +678,12 @@ namespace bozo::native::irx
         // The SDK's printf family on 32-bit arguments: argument slot k is a0-a3, then the caller's stack from sp + 16.
         std::string format(const NativeCpu &c, uint32_t formatAddress, uint32_t first)
         {
-            const std::string f = string(formatAddress);
             uint32_t slot = first;
-            const auto next = [&] { const uint32_t k = slot++; return k < 4 ? c.gpr[4 + k] : read(c.gpr[29] + 4 * k); };
+            return formatWith(formatAddress, [&] { const uint32_t k = slot++; return k < 4 ? c.gpr[4 + k] : read(c.gpr[29] + 4 * k); });
+        }
+        template <class Next> std::string formatWith(uint32_t formatAddress, Next next)
+        {
+            const std::string f = string(formatAddress);
             std::string out;
             for (size_t i = 0; i < f.size(); ++i)
             {
@@ -933,6 +979,14 @@ namespace bozo::native::irx
                 ret(uint32_t(text.size()));
                 return;
             }
+            if (n == 42) // vsprintf: the arguments in memory
+            {
+                uint32_t at = a2;
+                const auto text = formatWith(a1, [&] { const uint32_t v = read(at); at += 4; return v; });
+                copy(a0, reinterpret_cast<const uint8_t *>(text.c_str()), uint32_t(text.size() + 1));
+                ret(uint32_t(text.size()));
+                return;
+            }
             if (n == 20 || n == 23)
             {
                 const auto text = string(a1, 0x100000);
@@ -1027,6 +1081,11 @@ namespace bozo::native::irx
             if (n == 5)
             {
                 ret(heap.release(a0) ? 0 : 0xffffffffu);
+                return;
+            }
+            if (n == 6) // QueryMemSize: all of the IOP's 2 MB
+            {
+                ret(0x200000u);
                 return;
             }
             if (n == 7)
@@ -2106,9 +2165,12 @@ namespace bozo::native::irx
                 if(a0>memory.size()/libs::kSectorBytes)
                     throw std::runtime_error("native disc stream read count outside buffer bounds");
                 auto &disc=libraries.cd.disc;std::string error;
-                if((!disc.isOpen() && !disc.open(libraries.cd.imagePath,error)) || cdStream.position>=disc.sectors())
+                const bool open=disc.isOpen() || disc.open(libraries.cd.imagePath,error);
+                // A stream started in the data a port laid over the disc (DiscImage::addData) ends with that data.
+                const uint32_t last=disc.sectors()+(cdStream.position>=disc.sectors()?disc.overlaySectors():0);
+                if(!open || cdStream.position>=last)
                 {if(a3)write(a3,0x30);ret(0);return;}
-                const uint32_t sectors=uint32_t(std::min<uint64_t>(a0,disc.sectors()-cdStream.position));
+                const uint32_t sectors=uint32_t(std::min<uint64_t>(a0,last-cdStream.position));
                 const uint32_t bytes=sectors*libs::kSectorBytes;
                 const auto destination=physical(a1,bytes);
                 std::vector<uint8_t> data(bytes);
@@ -2130,7 +2192,7 @@ namespace bozo::native::irx
                 struct Scope {std::set<uint64_t> &requests;uint64_t id;~Scope(){requests.erase(id);}} scope{discRequests,request};
                 auto &disc=libraries.cd.disc;std::string error;
                 if((!disc.isOpen() && !disc.open(libraries.cd.imagePath,error)) ||
-                   uint64_t(a0)+a1>disc.sectors())
+                   uint64_t(a0)+a1>uint64_t(disc.sectors())+disc.overlaySectors()) // the disc and the data laid over it
                 {discError=0x30;ret(0);return;}
                 std::vector<uint8_t> data(bytes);
                 if(!disc.read(a0,a1,data.data())){discError=0x30;ret(0);return;}

@@ -35,9 +35,20 @@ namespace bozo::libs
             static const std::tuple<const char *, uint8_t, uint8_t> names[] = {
                 {"LLEFT", 1, 0x00}, {"LRIGHT", 1, 0xFF}, {"LUP", 2, 0x00}, {"LDOWN", 2, 0xFF},
                 {"RLEFT", 3, 0x00}, {"RRIGHT", 3, 0xFF}, {"RUP", 4, 0x00}, {"RDOWN", 4, 0xFF}};
+            // A number after the name: how far, in percent (LUP60).
+            const size_t digits = std::min(n.find_first_of("0123456789"), n.size());
+            const std::string stick = n.substr(0, digits);
+            unsigned long percent = 100;
+            if (digits < n.size())
+            {
+                char *end = nullptr;
+                percent = std::strtoul(n.c_str() + digits, &end, 10);
+                if (*end || percent > 100)
+                    return {0, 0x80};
+            }
             for (const auto &[name, axis, value] : names)
-                if (n == name)
-                    return {axis, value};
+                if (stick == name)
+                    return {axis, percent == 100 ? value : static_cast<uint8_t>(127.5 + (value - 127.5) * percent / 100.0 + 0.5)};
             return {0, 0x80};
         }
     }
@@ -410,6 +421,13 @@ namespace bozo::libs
                 }
             }
             g.write(g.arg(2), d, bytes);
+            // PADMAN leaves the same data in the buffer given to scePadPortOpen, at the start of its two 128-byte halves
+            // (written in turn; libpad copies the newer). Mortal Kombat: Shaolin Monks takes its buttons from there.
+            if (pt->open && pt->dmaBuffer != 0)
+            {
+                g.write(pt->dmaBuffer, d, bytes);
+                g.write(pt->dmaBuffer + 128u, d, bytes);
+            }
             g.ret(1);
         }
 

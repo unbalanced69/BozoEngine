@@ -253,6 +253,10 @@ namespace tasm
     constexpr uint32_t vsqi(uint32_t dest, uint32_t fs, uint32_t it) { return vu2(53, dest, it, fs); }
     // vdiv Q, vf[fs].fsf, vf[ft].ftf: fsf in bits 22..21, ftf in bits 24..23 (the dest field's place).
     constexpr uint32_t vdiv(uint32_t fs, uint32_t fsf, uint32_t ft, uint32_t ftf) { return vu2(56, (ftf << 2) | fsf, ft, fs); }
+    constexpr uint32_t vrnext(uint32_t dest, uint32_t ft) { return vu2(64, dest, ft, 0); }
+    constexpr uint32_t vrget(uint32_t dest, uint32_t ft) { return vu2(65, dest, ft, 0); }
+    constexpr uint32_t vrinit(uint32_t fs, uint32_t fsf) { return vu2(66, fsf, 0, fs); }
+    constexpr uint32_t vrxor(uint32_t fs, uint32_t fsf) { return vu2(67, fsf, 0, fs); }
 
     // A program builder with labels: branches name a label, resolved by finish().
     class Asm
